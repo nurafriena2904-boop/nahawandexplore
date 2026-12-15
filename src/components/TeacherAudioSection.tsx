@@ -81,7 +81,13 @@ export function TeacherAudioSection({
     try {
       await saveTeacherAudio(slotId, file);
       if (roomCode && hostSecret) {
-        const updated = await uploadTeacherAudioToRoom(roomCode, hostSecret, slotId, file);
+        const updated = await uploadTeacherAudioToRoom(
+          roomCode,
+          hostSecret,
+          slotId,
+          file,
+          roomAudioMeta,
+        );
         onRoomAudioUpdated?.(updated);
       }
       await refreshMeta();
@@ -101,7 +107,12 @@ export function TeacherAudioSection({
     try {
       await deleteTeacherAudio(slotId);
       if (roomCode && hostSecret) {
-        const updated = await deleteTeacherAudioFromRoom(roomCode, hostSecret, slotId);
+        const updated = await deleteTeacherAudioFromRoom(
+          roomCode,
+          hostSecret,
+          slotId,
+          roomAudioMeta,
+        );
         onRoomAudioUpdated?.(updated);
       }
       await refreshMeta();

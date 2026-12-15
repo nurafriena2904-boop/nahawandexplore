@@ -68,6 +68,7 @@ interface GameHudProps {
   insideBuildingName: string | null;
   remotePlayers: RemotePlayerState[];
   roomCode: string | null;
+  isHost?: boolean;
   overviewMode: boolean;
   cameraMode: CameraMode;
   bubbles: ProjectedBubble[];
@@ -109,6 +110,7 @@ export function GameHud({
   insideBuildingName,
   remotePlayers,
   roomCode,
+  isHost = false,
   overviewMode,
   cameraMode,
   bubbles,
@@ -537,8 +539,8 @@ export function GameHud({
             {roomCode && (
               <>
                 <span aria-hidden="true" className="text-amber-400/45">·</span>
-                <span className="text-sky-300 font-bold">
-                  Bilik {roomCode} ({remotePlayers.length + 1})
+                <span data-testid="hud-room-badge" className="text-sky-300 font-bold">
+                  {isHost ? `Guru (Hos) · Bilik ${roomCode}` : `Bilik ${roomCode} (${remotePlayers.length + 1})`}
                 </span>
               </>
             )}

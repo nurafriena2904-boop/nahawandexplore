@@ -193,49 +193,96 @@ export async function listTeacherAudioMeta(): Promise<
   return result;
 }
 
+function isLocalOrStaticHostSecret(hostSecret: string): boolean {
+  return hostSecret.startsWith('local_');
+}
+
+function isJsonContent(res: Response): boolean {
+  return (res.headers?.get?.('content-type') || '').toLowerCase().includes('application/json');
+}
+
 export async function uploadTeacherAudioToRoom(
   roomCode: string,
   hostSecret: string,
   slotId: TeacherAudioSlotId,
   file: File,
+  currentAudioMeta: Record<string, RoomAudioMeta> = {},
 ): Promise<Record<string, RoomAudioMeta>> {
   const dataUrl = await fileToDataUrl(file);
-  const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/audio/${encodeURIComponent(slotId)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      hostSecret,
+  const now = Date.now();
+  const nextLocalMeta: Record<string, RoomAudioMeta> = {
+    ...currentAudioMeta,
+    [slotId]: {
+      slotId,
       fileName: file.name,
-      mimeType: file.type || 'audio/mpeg',
-      dataUrl,
-    }),
-  });
-  if (!res.ok) {
-    throw new Error('Gagal memuat naik audio ke bilik guru.');
-  }
-  const json = (await res.json()) as { audioMeta?: Record<string, RoomAudioMeta> };
+      updatedAt: now,
+    },
+  };
   roomAudioUrlCache.set(`${roomCode}:${slotId}`, {
-    updatedAt: Date.now(),
+    updatedAt: now,
     dataUrl,
   });
-  return json.audioMeta ?? {};
+
+  if (isLocalOrStaticHostSecret(hostSecret)) {
+    return nextLocalMeta;
+  }
+
+  try {
+    const res = await fetch(
+      `/api/rooms/${encodeURIComponent(roomCode)}/audio/${encodeURIComponent(slotId)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hostSecret,
+          fileName: file.name,
+          mimeType: file.type || 'audio/mpeg',
+          dataUrl,
+        }),
+      },
+    );
+    if (res.ok && isJsonContent(res)) {
+      const json = (await res.json()) as { audioMeta?: Record<string, RoomAudioMeta> };
+      return json.audioMeta ?? nextLocalMeta;
+    }
+  } catch {
+    // Fall back cleanly to local room audio cache (IndexedDB + roomAudioUrlCache)
+  }
+
+  return nextLocalMeta;
 }
 
 export async function deleteTeacherAudioFromRoom(
   roomCode: string,
   hostSecret: string,
   slotId: TeacherAudioSlotId,
+  currentAudioMeta: Record<string, RoomAudioMeta> = {},
 ): Promise<Record<string, RoomAudioMeta>> {
-  const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/audio/${encodeURIComponent(slotId)}`, {
-    method: 'DELETE',
-    headers: { 'x-host-secret': hostSecret },
-  });
-  if (!res.ok) {
-    throw new Error('Gagal memadam audio bilik guru.');
-  }
   roomAudioUrlCache.delete(`${roomCode}:${slotId}`);
-  const json = (await res.json()) as { audioMeta?: Record<string, RoomAudioMeta> };
-  return json.audioMeta ?? {};
+  const nextLocalMeta = { ...currentAudioMeta };
+  delete nextLocalMeta[slotId];
+
+  if (isLocalOrStaticHostSecret(hostSecret)) {
+    return nextLocalMeta;
+  }
+
+  try {
+    const res = await fetch(
+      `/api/rooms/${encodeURIComponent(roomCode)}/audio/${encodeURIComponent(slotId)}`,
+      {
+        method: 'DELETE',
+        headers: { 'x-host-secret': hostSecret },
+      },
+    );
+    if (res.ok && isJsonContent(res)) {
+      const json = (await res.json()) as { audioMeta?: Record<string, RoomAudioMeta> };
+      return json.audioMeta ?? nextLocalMeta;
+    }
+  } catch {
+    // Fall back cleanly to local room audio removal
+  }
+
+  return nextLocalMeta;
 }
 
 export async function getRoomAudioUrl(
@@ -244,18 +291,21 @@ export async function getRoomAudioUrl(
 ): Promise<string | null> {
   const cacheKey = `${roomCode}:${slotId}`;
   try {
-    const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/audio/${encodeURIComponent(slotId)}`);
-    if (!res.ok) return null;
-    const entry = (await res.json()) as { dataUrl?: string; updatedAt?: number };
-    if (entry?.dataUrl) {
-      roomAudioUrlCache.set(cacheKey, {
-        updatedAt: entry.updatedAt ?? Date.now(),
-        dataUrl: entry.dataUrl,
-      });
-      return entry.dataUrl;
+    const res = await fetch(
+      `/api/rooms/${encodeURIComponent(roomCode)}/audio/${encodeURIComponent(slotId)}`,
+    );
+    if (res.ok && isJsonContent(res)) {
+      const entry = (await res.json()) as { dataUrl?: string; updatedAt?: number };
+      if (entry?.dataUrl) {
+        roomAudioUrlCache.set(cacheKey, {
+          updatedAt: entry.updatedAt ?? Date.now(),
+          dataUrl: entry.dataUrl,
+        });
+        return entry.dataUrl;
+      }
     }
-    return null;
   } catch {
-    return roomAudioUrlCache.get(cacheKey)?.dataUrl ?? null;
+    // Fall through to cached local room audio
   }
+  return roomAudioUrlCache.get(cacheKey)?.dataUrl ?? null;
 }

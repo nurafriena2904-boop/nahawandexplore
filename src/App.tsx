@@ -24,6 +24,12 @@ import {
 } from './three/KampungWorld';
 import { nahawandAudio } from './audio/nahawandAudio';
 import type { RoomAudioMeta } from './audio/teacherAudioStore';
+import {
+  createRoomWithFallback,
+  joinRoomWithFallback,
+  loadLocalRoomState,
+  saveLocalRoomState,
+} from './game/roomFallback';
 import { TitleOverlay, type IntroStep } from './components/TitleOverlay';
 import { GameHud } from './components/GameHud';
 import { StationPuzzleModal } from './components/StationPuzzleModal';
@@ -90,6 +96,8 @@ export default function App() {
   const [joinedRoomCode, setJoinedRoomCode] = useState<string | null>(null);
   const [hostRoomCode, setHostRoomCode] = useState<string | null>(null);
   const [hostSecret, setHostSecret] = useState<string | null>(null);
+  const [isHostUser, setIsHostUser] = useState(false);
+  const [localRoomMode, setLocalRoomMode] = useState(false);
   const [roomStatus, setRoomStatus] = useState<'lobby' | 'playing'>('lobby');
   const [roomWaitingForHost, setRoomWaitingForHost] = useState(false);
   const [roomError, setRoomError] = useState<string | null>(null);
@@ -97,6 +105,7 @@ export default function App() {
   const [roomRoster, setRoomRoster] = useState<HostRosterPlayer[]>([]);
   const [roomAudioMeta, setRoomAudioMeta] = useState<Record<string, RoomAudioMeta>>({});
   const [remotePlayers, setRemotePlayers] = useState<RemotePlayerState[]>([]);
+  const localChannelRef = useRef<BroadcastChannel | null>(null);
 
   const [hudPos, setHudPos] = useState<WorldHudSnapshot>({
     playerX: PLAYER_SPAWN.x,
@@ -381,84 +390,271 @@ export default function App() {
     [resetProgressForNewRun, showToast],
   );
 
-  // Send local movement updates to room WebSocket (~8 Hz)
+  const closeLocalChannel = useCallback(() => {
+    if (localChannelRef.current) {
+      try {
+        localChannelRef.current.close();
+      } catch {
+        // ignore
+      }
+      localChannelRef.current = null;
+    }
+  }, []);
+
+  const attachLocalChannel = useCallback(
+    (code: string) => {
+      closeLocalChannel();
+      if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+      try {
+        const ch = new BroadcastChannel(`nahawand_local_room_${code.toUpperCase()}`);
+        localChannelRef.current = ch;
+        ch.onmessage = (evt) => {
+          const msg = (evt.data || {}) as Record<string, unknown>;
+          const type = String(msg.type || '');
+          if (type === 'room:started') {
+            setRoomStatus('playing');
+            if (joinedRoomRef.current) {
+              setRoomWaitingForHost(false);
+              if (phaseRef.current === 'title') {
+                setPhase('playing');
+                document.body.dataset.state = 'playing';
+              }
+            }
+          } else if (type === 'room:reset') {
+            setRoomStatus('lobby');
+            setRoomRoster((prev) => prev.map((p) => ({ ...p, ready: false, score: 0, cpDone: 0, lives: MAX_LIVES })));
+            if (joinedRoomRef.current) {
+              setRoomWaitingForHost(false);
+              resetProgressForNewRun('title', 4);
+              showToast('Guru telah menetapkan semula bilik permainan.');
+            }
+          } else if (type === 'room:audio_updated' && msg.audioMeta) {
+            setRoomAudioMeta(msg.audioMeta as Record<string, RoomAudioMeta>);
+          } else if (type === 'player:join' && msg.player) {
+            const p = msg.player as HostRosterPlayer & RemotePlayerState;
+            if (p.id === myPlayerIdRef.current) return;
+            setRoomRoster((prev) => {
+              const idx = prev.findIndex((item) => item.id === p.id);
+              if (idx === -1) return [...prev, p];
+              const copy = [...prev];
+              copy[idx] = { ...copy[idx], ...p };
+              return copy;
+            });
+            setRemotePlayers((prev) => {
+              const idx = prev.findIndex((item) => item.id === p.id);
+              if (idx === -1) return [...prev, p];
+              const copy = [...prev];
+              copy[idx] = p;
+              return copy;
+            });
+          } else if (type === 'player:move' && msg.player) {
+            const p = msg.player as HostRosterPlayer & RemotePlayerState;
+            if (p.id === myPlayerIdRef.current) return;
+            setRemotePlayers((prev) => {
+              const idx = prev.findIndex((item) => item.id === p.id);
+              if (idx === -1) return [...prev, p];
+              const copy = [...prev];
+              copy[idx] = p;
+              return copy;
+            });
+          }
+        };
+      } catch {
+        // ignore unsupported BroadcastChannel
+      }
+    },
+    [closeLocalChannel, resetProgressForNewRun, showToast],
+  );
+
+  // Send local movement updates (~8 Hz) to WebSocket or BroadcastChannel
   useEffect(() => {
     if (phase !== 'playing' || !joinedRoomCode) return;
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-
     const now = performance.now();
     if (now - lastMoveSentRef.current < 120) return;
-    lastMoveSentRef.current = now;
 
-    ws.send(
-      JSON.stringify({
-        type: 'player:move',
-        code: joinedRoomCode,
-        x: hudPos.playerX,
-        y: hudPos.playerY,
-        z: hudPos.playerZ,
-        yaw: hudPos.playerYaw,
-        moving: hudPos.moving,
-        score: scoreRef.current,
-        cpDone: completedRef.current.size,
-        lives: livesRef.current,
-      }),
-    );
-  }, [phase, joinedRoomCode, hudPos]);
+    const payload = {
+      type: 'player:move',
+      code: joinedRoomCode,
+      x: hudPos.playerX,
+      y: hudPos.playerY,
+      z: hudPos.playerZ,
+      yaw: hudPos.playerYaw,
+      moving: hudPos.moving,
+      score: scoreRef.current,
+      cpDone: completedRef.current.size,
+      lives: livesRef.current,
+    };
 
-  // Teacher Host actions
+    const ws = wsRef.current;
+    if (!localRoomMode && ws && ws.readyState === WebSocket.OPEN) {
+      lastMoveSentRef.current = now;
+      ws.send(JSON.stringify(payload));
+    } else if (localRoomMode && localChannelRef.current) {
+      lastMoveSentRef.current = now;
+      try {
+        localChannelRef.current.postMessage({
+          type: 'player:move',
+          player: {
+            id: myPlayerIdRef.current,
+            name: playerName.trim() || 'Pemain',
+            gender: playerGender,
+            ready: true,
+            x: hudPos.playerX,
+            y: hudPos.playerY,
+            z: hudPos.playerZ,
+            yaw: hudPos.playerYaw,
+            moving: hudPos.moving,
+            score: scoreRef.current,
+            cpDone: completedRef.current.size,
+            lives: livesRef.current,
+          },
+        });
+      } catch {
+        // ignore
+      }
+    }
+  }, [phase, joinedRoomCode, localRoomMode, playerName, playerGender, hudPos]);
+
+  const handleRoomAudioUpdated = useCallback(
+    (meta: Record<string, RoomAudioMeta>) => {
+      setRoomAudioMeta(meta);
+      if (localRoomMode && activeRoomCode) {
+        const existing = loadLocalRoomState(activeRoomCode);
+        saveLocalRoomState({
+          code: activeRoomCode,
+          hostSecret: hostSecret || existing?.hostSecret || '',
+          status: roomStatus,
+          audioMeta: meta,
+          players: roomRoster,
+          updatedAt: Date.now(),
+        });
+        try {
+          localChannelRef.current?.postMessage({
+            type: 'room:audio_updated',
+            audioMeta: meta,
+          });
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [localRoomMode, activeRoomCode, hostSecret, roomStatus, roomRoster],
+  );
+
+  // Teacher Host actions (automatically falls back locally on 405 / Cloudflare static hosts)
   const handleCreateHostRoom = async () => {
     setBusyCreatingRoom(true);
     try {
-      const res = await fetch('/api/rooms', { method: 'POST' });
-      if (!res.ok) throw new Error('Gagal mencipta bilik.');
-      const data = (await res.json()) as {
-        code: string;
-        hostSecret: string;
-        status: 'lobby' | 'playing';
-      };
+      const data = await createRoomWithFallback();
       setHostRoomCode(data.code);
       setHostSecret(data.hostSecret);
+      setIsHostUser(true);
+      setLocalRoomMode(data.isLocal);
       setRoomStatus(data.status);
       setRoomRoster([]);
       setRoomAudioMeta({});
-      connectRoomSocket((ws) => {
-        ws.send(
-          JSON.stringify({
-            type: 'host:attach',
-            code: data.code,
-            hostSecret: data.hostSecret,
-          }),
-        );
-      });
-    } catch {
-      showToast('Gagal membuka bilik guru.');
+      if (!playerName.trim()) {
+        setPlayerName('Guru (Hos)');
+      }
+
+      if (data.isLocal) {
+        if (wsRef.current) {
+          try {
+            wsRef.current.close();
+          } catch {
+            // ignore
+          }
+          wsRef.current = null;
+        }
+        attachLocalChannel(data.code);
+      } else {
+        connectRoomSocket((ws) => {
+          ws.send(
+            JSON.stringify({
+              type: 'host:attach',
+              code: data.code,
+              hostSecret: data.hostSecret,
+            }),
+          );
+        });
+      }
+      showToast(`Bilik ${data.code} dicipta sebagai Guru (Hos)!`);
     } finally {
       setBusyCreatingRoom(false);
     }
   };
 
   const handleHostStartGame = () => {
-    if (!hostRoomCode || !hostSecret || !wsRef.current) return;
-    wsRef.current.send(
-      JSON.stringify({
-        type: 'host:start',
+    if (!hostRoomCode || !hostSecret) return;
+    if (!localRoomMode && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'host:start',
+          code: hostRoomCode,
+          hostSecret,
+        }),
+      );
+    }
+    setIsHostUser(true);
+    setRoomStatus('playing');
+    if (!playerName.trim()) {
+      setPlayerName('Guru (Hos)');
+    }
+    if (localRoomMode) {
+      saveLocalRoomState({
         code: hostRoomCode,
         hostSecret,
-      }),
-    );
+        status: 'playing',
+        audioMeta: roomAudioMeta,
+        players: roomRoster,
+        updatedAt: Date.now(),
+      });
+      try {
+        localChannelRef.current?.postMessage({ type: 'room:started' });
+      } catch {
+        // ignore
+      }
+    }
+    setHostLobbyOpen(false);
+    setPhase('playing');
+    document.body.dataset.state = 'playing';
   };
 
   const handleHostResetRoom = () => {
-    if (!hostRoomCode || !hostSecret || !wsRef.current) return;
-    wsRef.current.send(
-      JSON.stringify({
-        type: 'host:reset',
-        code: hostRoomCode,
-        hostSecret,
-      }),
-    );
+    if (!hostRoomCode || !hostSecret) return;
+    if (!localRoomMode && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'host:reset',
+          code: hostRoomCode,
+          hostSecret,
+        }),
+      );
+      return;
+    }
+    setRoomStatus('lobby');
+    const resetRoster = roomRoster.map((p) => ({
+      ...p,
+      ready: false,
+      score: 0,
+      cpDone: 0,
+      lives: MAX_LIVES,
+    }));
+    setRoomRoster(resetRoster);
+    saveLocalRoomState({
+      code: hostRoomCode,
+      hostSecret,
+      status: 'lobby',
+      audioMeta: roomAudioMeta,
+      players: resetRoster,
+      updatedAt: Date.now(),
+    });
+    try {
+      localChannelRef.current?.postMessage({ type: 'room:reset' });
+    } catch {
+      // ignore
+    }
+    showToast('Bilik berjaya ditetapkan semula.');
   };
 
   // Student Join Room action
@@ -466,27 +662,24 @@ export default function App() {
     async (code: string, name: string, gender: GenderId): Promise<boolean> => {
       const cleanCode = code.trim().toUpperCase();
       setRoomError(null);
-      try {
-        const res = await fetch(`/api/rooms/${encodeURIComponent(cleanCode)}`);
-        if (!res.ok) {
-          setRoomError('Kod bilik tidak dijumpai. Sila semak semula dengan guru anda.');
-          return false;
-        }
-        const info = (await res.json()) as {
-          code: string;
-          status: 'lobby' | 'playing';
-          audioMeta?: Record<string, RoomAudioMeta>;
-        };
-        setJoinedRoomCode(info.code);
-        setRoomStatus(info.status);
-        if (info.audioMeta) {
-          setRoomAudioMeta(info.audioMeta);
-        }
+      const res = await joinRoomWithFallback(cleanCode);
+      if (res.mode === 'not_found') {
+        setRoomError(res.message);
+        return false;
+      }
+
+      setJoinedRoomCode(res.code);
+      setIsHostUser(false);
+      setLocalRoomMode(res.mode === 'local');
+      setRoomStatus(res.status);
+      setRoomAudioMeta(res.audioMeta);
+
+      if (res.mode === 'remote') {
         connectRoomSocket((ws) => {
           ws.send(
             JSON.stringify({
               type: 'player:join',
-              code: info.code,
+              code: res.code,
               playerId: myPlayerIdRef.current,
               name,
               gender,
@@ -498,13 +691,33 @@ export default function App() {
             }),
           );
         });
-        return true;
-      } catch {
-        setRoomError('Tidak dapat menghubungi pelayan bilik.');
-        return false;
+      } else {
+        attachLocalChannel(res.code);
+        try {
+          localChannelRef.current?.postMessage({
+            type: 'player:join',
+            player: {
+              id: myPlayerIdRef.current,
+              name,
+              gender,
+              ready: false,
+              x: PLAYER_SPAWN.x,
+              y: 0,
+              z: PLAYER_SPAWN.z,
+              yaw: Math.PI,
+              moving: false,
+              score: 0,
+              cpDone: 0,
+              lives: MAX_LIVES,
+            },
+          });
+        } catch {
+          // ignore
+        }
       }
+      return true;
     },
-    [connectRoomSocket],
+    [attachLocalChannel, connectRoomSocket],
   );
 
   const handleMarkReadyAndPlay = useCallback(() => {
@@ -512,7 +725,7 @@ export default function App() {
       document.activeElement.blur();
     }
     if (joinedRoomCode) {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (!localRoomMode && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(
           JSON.stringify({
             type: 'player:ready',
@@ -521,7 +734,7 @@ export default function App() {
           }),
         );
       }
-      if (roomStatus === 'playing') {
+      if (roomStatus === 'playing' || localRoomMode) {
         setRoomWaitingForHost(false);
         setPhase('playing');
         document.body.dataset.state = 'playing';
@@ -533,7 +746,7 @@ export default function App() {
 
     setPhase('playing');
     document.body.dataset.state = 'playing';
-  }, [joinedRoomCode, roomStatus]);
+  }, [joinedRoomCode, localRoomMode, roomStatus]);
 
   const handleCollectItem = useCallback(
     (itemId: string) => {
@@ -603,6 +816,7 @@ export default function App() {
 
     return () => {
       window.clearTimeout(toastTimerRef.current);
+      closeLocalChannel();
       if (wsRef.current) {
         try {
           wsRef.current.close();
@@ -823,7 +1037,8 @@ export default function App() {
           nearbyDoor={hudPos.nearbyDoor}
           insideBuildingName={hudPos.insideBuildingName}
           remotePlayers={remotePlayers}
-          roomCode={joinedRoomCode}
+          roomCode={activeRoomCode}
+          isHost={isHostUser}
           overviewMode={hudPos.overviewMode}
           cameraMode={hudPos.cameraMode}
           bubbles={hudPos.bubbles}
@@ -863,7 +1078,7 @@ export default function App() {
           roomCode={activeRoomCode}
           hostSecret={hostSecret}
           roomAudioMeta={roomAudioMeta}
-          onRoomAudioUpdated={setRoomAudioMeta}
+          onRoomAudioUpdated={handleRoomAudioUpdated}
           onComplete={handleCompleteStation}
           onWrongAnswer={handleWrongAnswer}
           onClose={() => setActiveStationModal(null)}
@@ -884,7 +1099,7 @@ export default function App() {
           roomCode={activeRoomCode}
           hostSecret={hostSecret}
           roomAudioMeta={roomAudioMeta}
-          onRoomAudioUpdated={setRoomAudioMeta}
+          onRoomAudioUpdated={handleRoomAudioUpdated}
           onClose={() => setTeacherAudioOpen(false)}
         />
       )}
@@ -895,13 +1110,14 @@ export default function App() {
           roomCode={hostRoomCode}
           hostSecret={hostSecret}
           roomStatus={roomStatus}
+          isLocalRoom={localRoomMode}
           players={roomRoster}
           roomAudioMeta={roomAudioMeta}
           busyCreating={busyCreatingRoom}
           onCreateRoom={() => void handleCreateHostRoom()}
           onStartRoomGame={handleHostStartGame}
           onResetRoom={handleHostResetRoom}
-          onRoomAudioUpdated={setRoomAudioMeta}
+          onRoomAudioUpdated={handleRoomAudioUpdated}
           onClose={() => setHostLobbyOpen(false)}
         />
       )}

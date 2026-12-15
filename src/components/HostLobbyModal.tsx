@@ -30,6 +30,7 @@ interface HostLobbyModalProps {
   roomCode: string | null;
   hostSecret: string | null;
   roomStatus: 'lobby' | 'playing';
+  isLocalRoom?: boolean;
   players: HostRosterPlayer[];
   roomAudioMeta: Record<string, RoomAudioMeta>;
   busyCreating: boolean;
@@ -58,6 +59,7 @@ export function HostLobbyModal({
   roomCode,
   hostSecret,
   roomStatus,
+  isLocalRoom = false,
   players,
   roomAudioMeta,
   busyCreating,
@@ -157,6 +159,7 @@ export function HostLobbyModal({
               </div>
               <button
                 type="button"
+                data-testid="create-room-qr-btn"
                 disabled={busyCreating}
                 onClick={onCreateRoom}
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 font-bold text-sm cursor-pointer disabled:opacity-60"
@@ -185,8 +188,24 @@ export function HostLobbyModal({
                   </div>
 
                   <div className="min-w-0 flex-1 space-y-2 text-center sm:text-left">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-                      Kod Bilik Explorace
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                        Kod Bilik Explorace
+                      </span>
+                      <span
+                        data-testid="host-role-badge"
+                        className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[10px] font-bold text-amber-200"
+                      >
+                        Guru (Hos)
+                      </span>
+                      {isLocalRoom && (
+                        <span
+                          data-testid="host-local-badge"
+                          className="px-2 py-0.5 rounded bg-emerald-800/80 border border-emerald-500/40 text-[10px] font-semibold text-emerald-200"
+                        >
+                          Mod Lokal · QR Aktif
+                        </span>
+                      )}
                     </div>
                     <div
                       data-testid="host-room-code"
@@ -284,8 +303,8 @@ export function HostLobbyModal({
                       <Play className="w-4 h-4 fill-current" aria-hidden="true" />
                       <span>
                         {roomStatus === 'playing'
-                          ? 'Hantar Mula Semula ke Semua'
-                          : 'Mulakan Permainan'}
+                          ? 'Masuk ke Permainan (Guru)'
+                          : 'Mulakan & Masuk Permainan'}
                       </span>
                     </button>
 
