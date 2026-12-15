@@ -228,7 +228,7 @@ export function StationPuzzleModal({
       aria-labelledby="station-modal-title"
     >
       <div
-        className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-xl border border-amber-400/45 shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl max-h-[90dvh] flex flex-col rounded-xl border border-amber-400/45 shadow-2xl overflow-hidden"
         style={{ backgroundColor: '#16281d' }}
       >
         {/* Header */}

@@ -153,6 +153,13 @@ class NahawandAudioEngine {
     return this.ctx;
   }
 
+  public unlock(): void {
+    const ctx = this.ensureContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+  }
+
   public isMuted(): boolean {
     return this.muted;
   }

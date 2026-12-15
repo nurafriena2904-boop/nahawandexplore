@@ -5,10 +5,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { WebSocketServer, type WebSocket } from 'ws';
 
+interface RoomBoatState {
+  id: string;
+  x: number;
+  z: number;
+  yaw: number;
+  moving: boolean;
+}
+
 interface RoomPlayer {
   id: string;
   name: string;
   gender: 'lelaki' | 'perempuan';
+  outfit: string;
+  isHost?: boolean;
   ready: boolean;
   x: number;
   y: number;
@@ -18,7 +28,21 @@ interface RoomPlayer {
   score: number;
   cpDone: number;
   lives: number;
+  boatState?: RoomBoatState | null;
   connected: boolean;
+}
+
+function sanitizeBoatState(raw: unknown): RoomBoatState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
+  return {
+    id: obj.id.trim().slice(0, 24),
+    x: typeof obj.x === 'number' && Number.isFinite(obj.x) ? obj.x : 31.4,
+    z: typeof obj.z === 'number' && Number.isFinite(obj.z) ? obj.z : 4.9,
+    yaw: typeof obj.yaw === 'number' && Number.isFinite(obj.yaw) ? obj.yaw : 0,
+    moving: Boolean(obj.moving),
+  };
 }
 
 interface RoomAudioEntry {
@@ -42,6 +66,76 @@ interface GameRoom {
 
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const rooms = new Map<string, GameRoom>();
+const ROOMS_PERSIST_PATH = '/tmp/nahawand_rooms_v1.json';
+let persistTimer: NodeJS.Timeout | null = null;
+
+interface PersistedRoomSnapshot {
+  code: string;
+  hostSecret: string;
+  status: 'lobby' | 'playing';
+  startedAt: number | null;
+  createdAt: number;
+  audioEntries: RoomAudioEntry[];
+}
+
+function schedulePersistRooms(): void {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    try {
+      const cutoff = Date.now() - 1000 * 60 * 60 * 12; // keep last 12 hours of rooms
+      const list: PersistedRoomSnapshot[] = [];
+      rooms.forEach((r) => {
+        if (r.createdAt >= cutoff) {
+          list.push({
+            code: r.code,
+            hostSecret: r.hostSecret,
+            status: r.status,
+            startedAt: r.startedAt,
+            createdAt: r.createdAt,
+            audioEntries: Array.from(r.audioMap.values()),
+          });
+        }
+      });
+      fs.writeFileSync(ROOMS_PERSIST_PATH, JSON.stringify(list), 'utf8');
+    } catch {
+      // ignore persistence write error in restricted environments
+    }
+  }, 150);
+}
+
+function restorePersistedRooms(): void {
+  try {
+    if (!fs.existsSync(ROOMS_PERSIST_PATH)) return;
+    const raw = fs.readFileSync(ROOMS_PERSIST_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as PersistedRoomSnapshot[];
+    if (!Array.isArray(parsed)) return;
+    const cutoff = Date.now() - 1000 * 60 * 60 * 12;
+    for (const item of parsed) {
+      if (!item || typeof item.code !== 'string' || item.createdAt < cutoff) continue;
+      const audioMap = new Map<string, RoomAudioEntry>();
+      if (Array.isArray(item.audioEntries)) {
+        for (const a of item.audioEntries) {
+          if (a && typeof a.slotId === 'string') audioMap.set(a.slotId, a);
+        }
+      }
+      rooms.set(item.code.toUpperCase(), {
+        code: item.code.toUpperCase(),
+        hostSecret: String(item.hostSecret || ''),
+        status: item.status === 'playing' ? 'playing' : 'lobby',
+        startedAt: typeof item.startedAt === 'number' ? item.startedAt : null,
+        createdAt: item.createdAt,
+        players: new Map(),
+        audioMap,
+        sockets: new Set(),
+      });
+    }
+  } catch {
+    // ignore corrupt/unavailable snapshot
+  }
+}
+
+restorePersistedRooms();
 
 function generateRoomCode(): string {
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -96,11 +190,14 @@ async function startServer() {
       sockets: new Set(),
     };
     rooms.set(code, room);
+    schedulePersistRooms();
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ code, hostSecret, status: room.status });
   });
 
   // Check room info
   app.get('/api/rooms/:code', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const code = String(req.params.code || '').trim().toUpperCase();
     const room = rooms.get(code);
     if (!room) {
@@ -147,6 +244,7 @@ async function startServer() {
       updatedAt: Date.now(),
     };
     room.audioMap.set(slotId, entry);
+    schedulePersistRooms();
     broadcastRoom(room, {
       type: 'room:audio_updated',
       audioMeta: serializeAudioMeta(room),
@@ -169,6 +267,7 @@ async function startServer() {
       return;
     }
     room.audioMap.delete(slotId);
+    schedulePersistRooms();
     broadcastRoom(room, {
       type: 'room:audio_updated',
       audioMeta: serializeAudioMeta(room),
@@ -264,6 +363,7 @@ async function startServer() {
         if (!room || msg.hostSecret !== room.hostSecret) return;
         room.status = 'playing';
         room.startedAt = Date.now();
+        schedulePersistRooms();
         broadcastRoom(room, {
           type: 'room:started',
           startedAt: room.startedAt,
@@ -278,6 +378,7 @@ async function startServer() {
         if (!room || msg.hostSecret !== room.hostSecret) return;
         room.status = 'lobby';
         room.startedAt = null;
+        schedulePersistRooms();
         room.players.forEach((p) => {
           p.ready = false;
           p.score = 0;
@@ -300,6 +401,10 @@ async function startServer() {
         const playerId = String(msg.playerId || crypto.randomUUID());
         const name = String(msg.name || '').trim().slice(0, 28);
         const gender = msg.gender === 'perempuan' ? 'perempuan' : 'lelaki';
+        const outfit =
+          typeof msg.outfit === 'string' && msg.outfit.trim().length > 0
+            ? msg.outfit.trim().slice(0, 32)
+            : 'melayu_tradisi';
         if (!name) {
           ws.send(JSON.stringify({ type: 'room:error', message: 'Sila masukkan nama anda.' }));
           return;
@@ -312,11 +417,19 @@ async function startServer() {
         attachedPlayerId = playerId;
         room.sockets.add(ws);
 
+        const verifiedHost =
+          isHost || (typeof msg.hostSecret === 'string' && msg.hostSecret === room.hostSecret);
+        if (verifiedHost) {
+          isHost = true;
+        }
+
         const existing = room.players.get(playerId);
         const player: RoomPlayer = {
           id: playerId,
           name,
           gender,
+          outfit,
+          isHost: verifiedHost ? true : false,
           ready: Boolean(msg.ready ?? existing?.ready ?? false),
           x: typeof msg.x === 'number' ? msg.x : existing?.x ?? 0,
           y: typeof msg.y === 'number' ? msg.y : existing?.y ?? 0,
@@ -326,6 +439,10 @@ async function startServer() {
           score: typeof msg.score === 'number' ? msg.score : existing?.score ?? 0,
           cpDone: typeof msg.cpDone === 'number' ? msg.cpDone : existing?.cpDone ?? 0,
           lives: typeof msg.lives === 'number' ? msg.lives : existing?.lives ?? 3,
+          boatState:
+            msg.boatState !== undefined
+              ? sanitizeBoatState(msg.boatState)
+              : existing?.boatState ?? null,
           connected: true,
         };
         room.players.set(playerId, player);
@@ -352,7 +469,7 @@ async function startServer() {
         return;
       }
 
-      if (!attachedRoom || !attachedPlayerId || isHost) return;
+      if (!attachedRoom || !attachedPlayerId) return;
       const player = attachedRoom.players.get(attachedPlayerId);
       if (!player) return;
 
@@ -365,15 +482,50 @@ async function startServer() {
         return;
       }
 
+      if (type === 'player:score') {
+        if (typeof msg.outfit === 'string' && msg.outfit.trim().length > 0) {
+          player.outfit = msg.outfit.trim().slice(0, 32);
+        }
+        if (msg.gender === 'lelaki' || msg.gender === 'perempuan') {
+          player.gender = msg.gender;
+        }
+        if (typeof msg.name === 'string' && msg.name.trim().length > 0) {
+          player.name = msg.name.trim().slice(0, 28);
+        }
+        if (typeof msg.score === 'number') player.score = msg.score;
+        if (typeof msg.cpDone === 'number') player.cpDone = msg.cpDone;
+        if (typeof msg.lives === 'number') player.lives = msg.lives;
+        if (msg.boatState !== undefined) {
+          player.boatState = sanitizeBoatState(msg.boatState);
+        }
+        broadcastRoom(attachedRoom, {
+          type: 'room:roster',
+          players: serializePlayers(attachedRoom),
+        });
+        return;
+      }
+
       if (type === 'player:move') {
         if (typeof msg.x === 'number') player.x = msg.x;
         if (typeof msg.y === 'number') player.y = msg.y;
         if (typeof msg.z === 'number') player.z = msg.z;
         if (typeof msg.yaw === 'number') player.yaw = msg.yaw;
+        if (typeof msg.outfit === 'string' && msg.outfit.trim().length > 0) {
+          player.outfit = msg.outfit.trim().slice(0, 32);
+        }
+        if (msg.gender === 'lelaki' || msg.gender === 'perempuan') {
+          player.gender = msg.gender;
+        }
+        if (typeof msg.name === 'string' && msg.name.trim().length > 0) {
+          player.name = msg.name.trim().slice(0, 28);
+        }
         player.moving = Boolean(msg.moving);
         if (typeof msg.score === 'number') player.score = msg.score;
         if (typeof msg.cpDone === 'number') player.cpDone = msg.cpDone;
         if (typeof msg.lives === 'number') player.lives = msg.lives;
+        if (msg.boatState !== undefined) {
+          player.boatState = sanitizeBoatState(msg.boatState);
+        }
 
         broadcastRoom(
           attachedRoom,

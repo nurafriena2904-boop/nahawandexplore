@@ -25,7 +25,7 @@ export function NotaModal({ collectedIds, onClose }: NotaModalProps) {
       aria-labelledby="nota-modal-title"
     >
       <div
-        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-xl border border-amber-400/40 shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl max-h-[88dvh] flex flex-col rounded-xl border border-amber-400/40 shadow-2xl overflow-hidden"
         style={{ backgroundColor: '#16281d' }}
       >
         {/* Header */}

@@ -249,7 +249,7 @@ export function TeacherAudioModal({
       aria-labelledby="teacher-audio-modal-title"
     >
       <div
-        className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-xl border border-amber-400/45 shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl max-h-[88dvh] flex flex-col rounded-xl border border-amber-400/45 shadow-2xl overflow-hidden"
         style={{ backgroundColor: '#16281d' }}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-amber-400/25">

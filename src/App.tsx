@@ -3,14 +3,17 @@ import {
   COLLECTIBLE_ITEMS,
   LIFE_RESTORE_MS,
   MAX_LIVES,
+  OUTFIT_OPTIONS,
   PLAYER_SPAWN,
   STATIONS,
   type CollectibleItem,
   type GenderId,
+  type OutfitId,
   type StationId,
   type Vec2,
 } from './game/nahawandData';
 import {
+  buildSortedLeaderboard,
   generateRandomCollectiblePositions,
   getStationUnlockStatus,
   processLifeRestore,
@@ -25,11 +28,17 @@ import {
 import { nahawandAudio } from './audio/nahawandAudio';
 import type { RoomAudioMeta } from './audio/teacherAudioStore';
 import {
+  cleanRoomCodeInput,
   createRoomWithFallback,
   joinRoomWithFallback,
   loadLocalRoomState,
   saveLocalRoomState,
 } from './game/roomFallback';
+import {
+  PublicRoomRelay,
+  type RelayPlayerPayload,
+  type RoomRelayMessage,
+} from './game/publicRoomRelay';
 import { TitleOverlay, type IntroStep } from './components/TitleOverlay';
 import { GameHud } from './components/GameHud';
 import { StationPuzzleModal } from './components/StationPuzzleModal';
@@ -49,6 +58,31 @@ function createClientPlayerId(): string {
   return `p_${Math.random().toString(36).slice(2, 11)}`;
 }
 
+function normalizeOutfitId(raw: unknown): OutfitId {
+  if (typeof raw === 'string') {
+    const match = OUTFIT_OPTIONS.find((o) => o.id === raw);
+    if (match) return match.id;
+  }
+  return 'melayu_tradisi';
+}
+
+function computeMultiplayerSpawn(playerId: string, isHost: boolean): Vec2 {
+  if (isHost) {
+    return { x: PLAYER_SPAWN.x - 1.5, z: PLAYER_SPAWN.z };
+  }
+  let hash = 0;
+  for (let i = 0; i < playerId.length; i++) {
+    hash = (hash * 31 + playerId.charCodeAt(i)) | 0;
+  }
+  const slot = (Math.abs(hash) % 6) + 1;
+  const side = slot % 2 === 0 ? 1 : -1;
+  const ring = Math.ceil(slot / 2);
+  return {
+    x: PLAYER_SPAWN.x + side * (1.2 + ring * 0.7),
+    z: PLAYER_SPAWN.z + ((slot % 3) - 1) * 0.9,
+  };
+}
+
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<KampungWorld | null>(null);
@@ -61,13 +95,14 @@ export default function App() {
   }, []);
 
   const initialAutoStart = urlParams.get('autostart') === '1';
-  const initialRoomParam = (urlParams.get('room') || '').trim().toUpperCase();
+  const initialRoomParam = cleanRoomCodeInput(urlParams.get('room') || '');
 
   const [phase, setPhase] = useState<GamePhase>(initialAutoStart ? 'playing' : 'title');
   const [introStep, setIntroStep] = useState<IntroStep>(initialRoomParam ? 2 : 1);
   // IMPORTANT: Player name MUST start completely empty so players write their own name
   const [playerName, setPlayerName] = useState<string>(initialAutoStart ? 'Peneroka' : '');
   const [playerGender, setPlayerGender] = useState<GenderId>('lelaki');
+  const [playerOutfit, setPlayerOutfit] = useState<OutfitId>('melayu_tradisi');
 
   const [activeStationModal, setActiveStationModal] = useState<StationId | null>(null);
   const [notaOpen, setNotaOpen] = useState(false);
@@ -105,7 +140,8 @@ export default function App() {
   const [roomRoster, setRoomRoster] = useState<HostRosterPlayer[]>([]);
   const [roomAudioMeta, setRoomAudioMeta] = useState<Record<string, RoomAudioMeta>>({});
   const [remotePlayers, setRemotePlayers] = useState<RemotePlayerState[]>([]);
-  const localChannelRef = useRef<BroadcastChannel | null>(null);
+  const roomRelayRef = useRef<PublicRoomRelay | null>(null);
+  const remoteSeenAtRef = useRef<Map<string, number>>(new Map());
 
   const [hudPos, setHudPos] = useState<WorldHudSnapshot>({
     playerX: PLAYER_SPAWN.x,
@@ -116,6 +152,9 @@ export default function App() {
     nearbyStationId: null,
     nearbyVillager: null,
     nearbyDoor: null,
+    nearbyBoat: null,
+    activeBoat: null,
+    activeBoatState: null,
     insideBuildingName: null,
     overviewMode: false,
     cameraMode: 'isometric',
@@ -131,7 +170,16 @@ export default function App() {
   const livesRef = useRef<number>(lives);
   const scoreRef = useRef<number>(score);
   const joinedRoomRef = useRef<string | null>(joinedRoomCode);
+  const isHostRef = useRef<boolean>(isHostUser);
+  const playerNameRef = useRef<string>(playerName);
+  const playerGenderRef = useRef<GenderId>(playerGender);
+  const playerOutfitRef = useRef<OutfitId>(playerOutfit);
+  const hudPosRef = useRef<WorldHudSnapshot>(hudPos);
   const lastMoveSentRef = useRef<number>(0);
+  const roomStatusRef = useRef<'lobby' | 'playing'>(roomStatus);
+  const roomAudioMetaRef = useRef<Record<string, RoomAudioMeta>>(roomAudioMeta);
+  const localRoomModeRef = useRef<boolean>(localRoomMode);
+  const hostSecretRef = useRef<string | null>(hostSecret);
 
   phaseRef.current = phase;
   collectedRef.current = collectedIds;
@@ -140,8 +188,19 @@ export default function App() {
   livesRef.current = lives;
   scoreRef.current = score;
   joinedRoomRef.current = joinedRoomCode;
+  isHostRef.current = isHostUser;
+  playerNameRef.current = playerName;
+  playerGenderRef.current = playerGender;
+  playerOutfitRef.current = playerOutfit;
+  hudPosRef.current = hudPos;
+  roomStatusRef.current = roomStatus;
+  roomAudioMetaRef.current = roomAudioMeta;
+  localRoomModeRef.current = localRoomMode;
+  hostSecretRef.current = hostSecret;
 
   const activeRoomCode = hostRoomCode || joinedRoomCode;
+  const activeRoomCodeRef = useRef<string | null>(activeRoomCode);
+  activeRoomCodeRef.current = activeRoomCode;
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -179,6 +238,9 @@ export default function App() {
       nearbyStationId: null,
       nearbyVillager: null,
       nearbyDoor: null,
+      nearbyBoat: null,
+      activeBoat: null,
+      activeBoatState: null,
       insideBuildingName: null,
       overviewMode: false,
       cameraMode: 'isometric',
@@ -202,8 +264,8 @@ export default function App() {
   }, [phase, muted]);
 
   useEffect(() => {
-    worldRef.current?.setGender(playerGender);
-  }, [playerGender]);
+    worldRef.current?.setAvatarAppearance(playerGender, playerOutfit);
+  }, [playerGender, playerOutfit]);
 
   useEffect(() => {
     worldRef.current?.setCollectiblePositions(itemPositions);
@@ -303,7 +365,12 @@ export default function App() {
 
         if (type === 'room:state' || type === 'room:roster' || type === 'room:started' || type === 'room:reset') {
           const playersList = (msg.players as Array<HostRosterPlayer & RemotePlayerState>) || [];
-          setRoomRoster(playersList);
+          setRoomRoster(
+            playersList.map((p) => ({
+              ...p,
+              boatId: p.boatState?.id ?? p.boatId ?? null,
+            })),
+          );
 
           const remotes: RemotePlayerState[] = playersList
             .filter((p) => p.id !== myPlayerIdRef.current)
@@ -311,11 +378,14 @@ export default function App() {
               id: p.id,
               name: p.name,
               gender: p.gender,
+              outfit: normalizeOutfitId(p.outfit),
+              isHost: Boolean(p.isHost),
               x: p.x ?? PLAYER_SPAWN.x,
               y: p.y ?? 0,
               z: p.z ?? PLAYER_SPAWN.z,
               yaw: p.yaw ?? Math.PI,
               moving: Boolean(p.moving),
+              boatState: p.boatState ?? null,
             }));
           setRemotePlayers(remotes);
 
@@ -359,11 +429,14 @@ export default function App() {
               id: p.id,
               name: p.name,
               gender: p.gender,
+              outfit: normalizeOutfitId(p.outfit),
+              isHost: Boolean(p.isHost),
               x: p.x,
               y: p.y,
               z: p.z,
               yaw: p.yaw,
               moving: p.moving,
+              boatState: p.boatState ?? null,
             };
             if (idx === -1) return [...prev, nextItem];
             const copy = [...prev];
@@ -372,10 +445,20 @@ export default function App() {
           });
 
           setRoomRoster((prev) => {
+            const nextEntry: HostRosterPlayer = {
+              ...p,
+              outfit: normalizeOutfitId(p.outfit),
+              isHost: Boolean(p.isHost),
+              boatId: p.boatState?.id ?? p.boatId ?? null,
+            };
             const idx = prev.findIndex((item) => item.id === p.id);
-            if (idx === -1) return prev;
+            if (idx === -1) return [...prev, nextEntry];
             const copy = [...prev];
-            copy[idx] = { ...copy[idx], ...p };
+            copy[idx] = {
+              ...copy[idx],
+              ...nextEntry,
+              isHost: copy[idx].isHost ?? nextEntry.isHost,
+            };
             return copy;
           });
         }
@@ -390,29 +473,108 @@ export default function App() {
     [resetProgressForNewRun, showToast],
   );
 
-  const closeLocalChannel = useCallback(() => {
-    if (localChannelRef.current) {
+  const buildLocalPlayerPayload = useCallback(
+    (ready: boolean): RelayPlayerPayload => {
+      const snap = hudPosRef.current;
+      return {
+        id: myPlayerIdRef.current,
+        name:
+          playerNameRef.current.trim() ||
+          (isHostRef.current ? 'Guru (Hos)' : 'Pemain'),
+        gender: playerGenderRef.current,
+        outfit: playerOutfitRef.current,
+        isHost: isHostRef.current,
+        ready,
+        x: snap.playerX,
+        y: snap.playerY,
+        z: snap.playerZ,
+        yaw: snap.playerYaw,
+        moving: snap.moving,
+        score: scoreRef.current,
+        cpDone: completedRef.current.size,
+        lives: livesRef.current,
+        boatState: snap.activeBoatState ?? null,
+      };
+    },
+    [],
+  );
+
+  const closeRoomRelay = useCallback(() => {
+    if (roomRelayRef.current) {
       try {
-        localChannelRef.current.close();
+        roomRelayRef.current.send({
+          type: 'leave',
+          senderId: myPlayerIdRef.current,
+          sentAt: Date.now(),
+          playerId: myPlayerIdRef.current,
+        });
       } catch {
         // ignore
       }
-      localChannelRef.current = null;
+      roomRelayRef.current.close();
+      roomRelayRef.current = null;
     }
+    remoteSeenAtRef.current.clear();
   }, []);
 
-  const attachLocalChannel = useCallback(
+  const attachRoomRelay = useCallback(
     (code: string) => {
-      closeLocalChannel();
-      if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
-      try {
-        const ch = new BroadcastChannel(`nahawand_local_room_${code.toUpperCase()}`);
-        localChannelRef.current = ch;
-        ch.onmessage = (evt) => {
-          const msg = (evt.data || {}) as Record<string, unknown>;
-          const type = String(msg.type || '');
-          if (type === 'room:started') {
+      closeRoomRelay();
+      if (typeof window === 'undefined') return;
+
+      const relay = new PublicRoomRelay({
+        roomCode: code,
+        senderId: myPlayerIdRef.current,
+        onPeerJoined: () => {
+          // Reply with our presence so late-joining peers discover us immediately
+          relay.send({
+            type: 'presence',
+            senderId: myPlayerIdRef.current,
+            sentAt: Date.now(),
+            player: buildLocalPlayerPayload(phaseRef.current === 'playing'),
+          });
+          if (isHostRef.current) {
+            if (roomStatusRef.current === 'playing') {
+              relay.send({
+                type: 'room:started',
+                senderId: myPlayerIdRef.current,
+                sentAt: Date.now(),
+                audioMeta: roomAudioMetaRef.current,
+              });
+            }
+            if (Object.keys(roomAudioMetaRef.current).length > 0) {
+              relay.send({
+                type: 'room:audio_updated',
+                senderId: myPlayerIdRef.current,
+                sentAt: Date.now(),
+                audioMeta: roomAudioMetaRef.current,
+              });
+            }
+          }
+        },
+        onMessage: (msg: RoomRelayMessage) => {
+          if (msg.type === 'room:probe') {
+            relay.send({
+              type: 'presence',
+              senderId: myPlayerIdRef.current,
+              sentAt: Date.now(),
+              player: buildLocalPlayerPayload(phaseRef.current === 'playing'),
+            });
+            if (isHostRef.current && roomStatusRef.current === 'playing') {
+              relay.send({
+                type: 'room:started',
+                senderId: myPlayerIdRef.current,
+                sentAt: Date.now(),
+                audioMeta: roomAudioMetaRef.current,
+              });
+            }
+            return;
+          }
+          if (msg.type === 'room:started') {
             setRoomStatus('playing');
+            if (msg.audioMeta) {
+              setRoomAudioMeta(msg.audioMeta);
+            }
             if (joinedRoomRef.current) {
               setRoomWaitingForHost(false);
               if (phaseRef.current === 'title') {
@@ -420,105 +582,307 @@ export default function App() {
                 document.body.dataset.state = 'playing';
               }
             }
-          } else if (type === 'room:reset') {
+            return;
+          }
+          if (msg.type === 'room:reset') {
             setRoomStatus('lobby');
-            setRoomRoster((prev) => prev.map((p) => ({ ...p, ready: false, score: 0, cpDone: 0, lives: MAX_LIVES })));
+            setRoomRoster((prev) =>
+              prev.map((p) => ({
+                ...p,
+                ready: false,
+                score: 0,
+                cpDone: 0,
+                lives: MAX_LIVES,
+              })),
+            );
             if (joinedRoomRef.current) {
               setRoomWaitingForHost(false);
               resetProgressForNewRun('title', 4);
               showToast('Guru telah menetapkan semula bilik permainan.');
             }
-          } else if (type === 'room:audio_updated' && msg.audioMeta) {
-            setRoomAudioMeta(msg.audioMeta as Record<string, RoomAudioMeta>);
-          } else if (type === 'player:join' && msg.player) {
-            const p = msg.player as HostRosterPlayer & RemotePlayerState;
+            return;
+          }
+          if (msg.type === 'room:audio_updated' && msg.audioMeta) {
+            setRoomAudioMeta(msg.audioMeta);
+            return;
+          }
+          if (msg.type === 'leave') {
+            remoteSeenAtRef.current.delete(msg.playerId);
+            setRemotePlayers((prev) => prev.filter((item) => item.id !== msg.playerId));
+            setRoomRoster((prev) => prev.filter((item) => item.id !== msg.playerId));
+            return;
+          }
+          if ((msg.type === 'presence' || msg.type === 'move' || msg.type === 'score') && msg.player) {
+            const p = msg.player;
             if (p.id === myPlayerIdRef.current) return;
+            const firstTime = !remoteSeenAtRef.current.has(p.id);
+            remoteSeenAtRef.current.set(p.id, Date.now());
+
+            if (firstTime && phaseRef.current === 'playing') {
+              showToast(`${p.name} berada dalam dunia Explorace!`);
+            }
+
             setRoomRoster((prev) => {
+              const nextRosterEntry: HostRosterPlayer = {
+                id: p.id,
+                name: p.name,
+                gender: p.gender,
+                outfit: normalizeOutfitId(p.outfit),
+                isHost: Boolean(p.isHost),
+                ready: p.ready,
+                score: p.score,
+                cpDone: p.cpDone,
+                lives: p.lives,
+                boatId: p.boatState?.id ?? null,
+              };
               const idx = prev.findIndex((item) => item.id === p.id);
-              if (idx === -1) return [...prev, p];
+              if (idx === -1) return [...prev, nextRosterEntry];
               const copy = [...prev];
-              copy[idx] = { ...copy[idx], ...p };
+              copy[idx] = { ...copy[idx], ...nextRosterEntry };
               return copy;
             });
+
             setRemotePlayers((prev) => {
+              const nextRemote: RemotePlayerState = {
+                id: p.id,
+                name: p.name,
+                gender: p.gender,
+                outfit: normalizeOutfitId(p.outfit),
+                isHost: Boolean(p.isHost),
+                x: p.x,
+                y: p.y,
+                z: p.z,
+                yaw: p.yaw,
+                moving: p.moving,
+                boatState: p.boatState ?? null,
+              };
               const idx = prev.findIndex((item) => item.id === p.id);
-              if (idx === -1) return [...prev, p];
+              if (idx === -1) return [...prev, nextRemote];
               const copy = [...prev];
-              copy[idx] = p;
-              return copy;
-            });
-          } else if (type === 'player:move' && msg.player) {
-            const p = msg.player as HostRosterPlayer & RemotePlayerState;
-            if (p.id === myPlayerIdRef.current) return;
-            setRemotePlayers((prev) => {
-              const idx = prev.findIndex((item) => item.id === p.id);
-              if (idx === -1) return [...prev, p];
-              const copy = [...prev];
-              copy[idx] = p;
+              copy[idx] = nextRemote;
               return copy;
             });
           }
-        };
-      } catch {
-        // ignore unsupported BroadcastChannel
-      }
+        },
+      });
+      roomRelayRef.current = relay;
     },
-    [closeLocalChannel, resetProgressForNewRun, showToast],
+    [buildLocalPlayerPayload, closeRoomRelay, resetProgressForNewRun, showToast],
   );
 
-  // Send local movement updates (~8 Hz) to WebSocket or BroadcastChannel
+  // Send movement updates (~8 Hz while moving or sailing, or 1.8s heartbeat) for BOTH Teacher Host and Students
   useEffect(() => {
-    if (phase !== 'playing' || !joinedRoomCode) return;
+    if (phase !== 'playing' || !activeRoomCode) return;
     const now = performance.now();
-    if (now - lastMoveSentRef.current < 120) return;
+    const minInterval = hudPos.moving || hudPos.activeBoatState?.moving ? 120 : 1800;
+    if (now - lastMoveSentRef.current < minInterval) return;
 
-    const payload = {
-      type: 'player:move',
-      code: joinedRoomCode,
-      x: hudPos.playerX,
-      y: hudPos.playerY,
-      z: hudPos.playerZ,
-      yaw: hudPos.playerYaw,
-      moving: hudPos.moving,
-      score: scoreRef.current,
-      cpDone: completedRef.current.size,
-      lives: livesRef.current,
-    };
+    const displayName =
+      playerName.trim() || (isHostUser ? 'Guru (Hos)' : 'Pemain');
 
     const ws = wsRef.current;
     if (!localRoomMode && ws && ws.readyState === WebSocket.OPEN) {
       lastMoveSentRef.current = now;
-      ws.send(JSON.stringify(payload));
-    } else if (localRoomMode && localChannelRef.current) {
-      lastMoveSentRef.current = now;
-      try {
-        localChannelRef.current.postMessage({
+      ws.send(
+        JSON.stringify({
           type: 'player:move',
-          player: {
-            id: myPlayerIdRef.current,
-            name: playerName.trim() || 'Pemain',
-            gender: playerGender,
-            ready: true,
-            x: hudPos.playerX,
-            y: hudPos.playerY,
-            z: hudPos.playerZ,
-            yaw: hudPos.playerYaw,
-            moving: hudPos.moving,
-            score: scoreRef.current,
-            cpDone: completedRef.current.size,
-            lives: livesRef.current,
-          },
-        });
-      } catch {
-        // ignore
-      }
+          code: activeRoomCode,
+          name: displayName,
+          gender: playerGender,
+          outfit: playerOutfit,
+          x: hudPos.playerX,
+          y: hudPos.playerY,
+          z: hudPos.playerZ,
+          yaw: hudPos.playerYaw,
+          moving: hudPos.moving,
+          score: scoreRef.current,
+          cpDone: completedRef.current.size,
+          lives: livesRef.current,
+          boatState: hudPos.activeBoatState ?? null,
+        }),
+      );
     }
-  }, [phase, joinedRoomCode, localRoomMode, playerName, playerGender, hudPos]);
+    if (roomRelayRef.current) {
+      lastMoveSentRef.current = now;
+      roomRelayRef.current.send({
+        type: 'move',
+        senderId: myPlayerIdRef.current,
+        sentAt: Date.now(),
+        player: {
+          id: myPlayerIdRef.current,
+          name: displayName,
+          gender: playerGender,
+          outfit: playerOutfit,
+          isHost: isHostUser,
+          ready: true,
+          x: hudPos.playerX,
+          y: hudPos.playerY,
+          z: hudPos.playerZ,
+          yaw: hudPos.playerYaw,
+          moving: hudPos.moving,
+          score: scoreRef.current,
+          cpDone: completedRef.current.size,
+          lives: livesRef.current,
+          boatState: hudPos.activeBoatState ?? null,
+        },
+      });
+    }
+  }, [
+    phase,
+    activeRoomCode,
+    localRoomMode,
+    isHostUser,
+    playerName,
+    playerGender,
+    playerOutfit,
+    hudPos,
+  ]);
+
+  // Immediate unthrottled broadcast when score, CP progress, lives, identity, or boat boarding changes
+  const activeBoatId = hudPos.activeBoatState?.id ?? null;
+  useEffect(() => {
+    if (phase !== 'playing' || !activeRoomCode) return;
+    const displayName =
+      playerName.trim() || (isHostUser ? 'Guru (Hos)' : 'Pemain');
+
+    const ws = wsRef.current;
+    if (!localRoomMode && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          type: 'player:score',
+          code: activeRoomCode,
+          name: displayName,
+          gender: playerGender,
+          outfit: playerOutfit,
+          score,
+          cpDone: completedStations.size,
+          lives,
+          boatState: hudPosRef.current.activeBoatState ?? null,
+        }),
+      );
+    }
+    if (roomRelayRef.current) {
+      roomRelayRef.current.send({
+        type: 'score',
+        senderId: myPlayerIdRef.current,
+        sentAt: Date.now(),
+        player: {
+          id: myPlayerIdRef.current,
+          name: displayName,
+          gender: playerGender,
+          outfit: playerOutfit,
+          isHost: isHostUser,
+          ready: true,
+          x: hudPosRef.current.playerX,
+          y: hudPosRef.current.playerY,
+          z: hudPosRef.current.playerZ,
+          yaw: hudPosRef.current.playerYaw,
+          moving: hudPosRef.current.moving,
+          score,
+          cpDone: completedStations.size,
+          lives,
+          boatState: hudPosRef.current.activeBoatState ?? null,
+        },
+      });
+    }
+  }, [
+    phase,
+    activeRoomCode,
+    localRoomMode,
+    isHostUser,
+    playerName,
+    playerGender,
+    playerOutfit,
+    score,
+    completedStations.size,
+    lives,
+    activeBoatId,
+  ]);
+
+  // Periodic presence heartbeat + iOS Safari wake-reconnect across BOTH ws and PublicRoomRelay
+  useEffect(() => {
+    if (!activeRoomCode) return;
+    const timer = window.setInterval(() => {
+      roomRelayRef.current?.send({
+        type: 'presence',
+        senderId: myPlayerIdRef.current,
+        sentAt: Date.now(),
+        player: buildLocalPlayerPayload(phaseRef.current === 'playing'),
+      });
+
+      if (localRoomModeRef.current) {
+        const cutoff = Date.now() - 18000;
+        let removed = false;
+        remoteSeenAtRef.current.forEach((seenAt, id) => {
+          if (seenAt < cutoff) {
+            remoteSeenAtRef.current.delete(id);
+            removed = true;
+          }
+        });
+        if (removed) {
+          setRemotePlayers((prev) => prev.filter((rp) => remoteSeenAtRef.current.has(rp.id)));
+        }
+      }
+    }, 2400);
+
+    const handleWakeReconnect = () => {
+      if (document.hidden) return;
+      roomRelayRef.current?.reconnectIfNeeded();
+      const code = activeRoomCodeRef.current;
+      if (!code || localRoomModeRef.current) return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        connectRoomSocket((sock) => {
+          if (isHostRef.current && hostSecretRef.current) {
+            sock.send(
+              JSON.stringify({
+                type: 'host:attach',
+                code,
+                hostSecret: hostSecretRef.current,
+              }),
+            );
+          }
+          const p = buildLocalPlayerPayload(phaseRef.current === 'playing');
+          sock.send(
+            JSON.stringify({
+              type: 'player:join',
+              code,
+              playerId: p.id,
+              hostSecret: isHostRef.current ? hostSecretRef.current : undefined,
+              name: p.name,
+              gender: p.gender,
+              outfit: p.outfit,
+              isHost: isHostRef.current,
+              ready: p.ready,
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              yaw: p.yaw,
+              score: p.score,
+              cpDone: p.cpDone,
+              lives: p.lives,
+              boatState: p.boatState,
+            }),
+          );
+        });
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleWakeReconnect);
+    window.addEventListener('pageshow', handleWakeReconnect);
+    window.addEventListener('online', handleWakeReconnect);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleWakeReconnect);
+      window.removeEventListener('pageshow', handleWakeReconnect);
+      window.removeEventListener('online', handleWakeReconnect);
+    };
+  }, [activeRoomCode, buildLocalPlayerPayload, connectRoomSocket]);
 
   const handleRoomAudioUpdated = useCallback(
     (meta: Record<string, RoomAudioMeta>) => {
       setRoomAudioMeta(meta);
-      if (localRoomMode && activeRoomCode) {
+      if (activeRoomCode) {
         const existing = loadLocalRoomState(activeRoomCode);
         saveLocalRoomState({
           code: activeRoomCode,
@@ -528,34 +892,78 @@ export default function App() {
           players: roomRoster,
           updatedAt: Date.now(),
         });
-        try {
-          localChannelRef.current?.postMessage({
-            type: 'room:audio_updated',
-            audioMeta: meta,
-          });
-        } catch {
-          // ignore
-        }
+        roomRelayRef.current?.send({
+          type: 'room:audio_updated',
+          senderId: myPlayerIdRef.current,
+          sentAt: Date.now(),
+          audioMeta: meta,
+        });
       }
     },
-    [localRoomMode, activeRoomCode, hostSecret, roomStatus, roomRoster],
+    [activeRoomCode, hostSecret, roomStatus, roomRoster],
   );
 
-  // Teacher Host actions (automatically falls back locally on 405 / Cloudflare static hosts)
+  // Teacher Host actions (automatically falls back to serverless PublicRoomRelay on 405 / Cloudflare)
   const handleCreateHostRoom = async () => {
     setBusyCreatingRoom(true);
     try {
       const data = await createRoomWithFallback();
+      const hostDisplayName = playerName.trim() || 'Guru (Hos)';
+      if (!playerName.trim()) {
+        setPlayerName(hostDisplayName);
+      }
+
+      const spawn = computeMultiplayerSpawn(myPlayerIdRef.current, true);
+      worldRef.current?.teleportNear(spawn.x, spawn.z);
+
       setHostRoomCode(data.code);
       setHostSecret(data.hostSecret);
+      setJoinedRoomCode(null);
+      joinedRoomRef.current = null;
       setIsHostUser(true);
+      isHostRef.current = true;
       setLocalRoomMode(data.isLocal);
       setRoomStatus(data.status);
-      setRoomRoster([]);
+      setRoomRoster([
+        {
+          id: myPlayerIdRef.current,
+          name: hostDisplayName,
+          gender: playerGender,
+          outfit: playerOutfit,
+          isHost: true,
+          ready: false,
+          score: scoreRef.current,
+          cpDone: completedRef.current.size,
+          lives: livesRef.current,
+          boatId: hudPosRef.current.activeBoatState?.id ?? null,
+        },
+      ]);
       setRoomAudioMeta({});
-      if (!playerName.trim()) {
-        setPlayerName('Guru (Hos)');
-      }
+
+      // Always attach cross-device PublicRoomRelay alongside ws so iPhones on Shared URL / Cloudflare sync seamlessly
+      attachRoomRelay(data.code);
+      roomRelayRef.current?.send({
+        type: 'presence',
+        senderId: myPlayerIdRef.current,
+        sentAt: Date.now(),
+        player: {
+          id: myPlayerIdRef.current,
+          name: hostDisplayName,
+          gender: playerGender,
+          outfit: playerOutfit,
+          isHost: true,
+          ready: false,
+          x: spawn.x,
+          y: 0,
+          z: spawn.z,
+          yaw: Math.PI,
+          moving: false,
+          score: 0,
+          cpDone: 0,
+          lives: MAX_LIVES,
+          boatState: null,
+        },
+      });
 
       if (data.isLocal) {
         if (wsRef.current) {
@@ -566,7 +974,6 @@ export default function App() {
           }
           wsRef.current = null;
         }
-        attachLocalChannel(data.code);
       } else {
         connectRoomSocket((ws) => {
           ws.send(
@@ -574,6 +981,23 @@ export default function App() {
               type: 'host:attach',
               code: data.code,
               hostSecret: data.hostSecret,
+            }),
+          );
+          ws.send(
+            JSON.stringify({
+              type: 'player:join',
+              code: data.code,
+              playerId: myPlayerIdRef.current,
+              hostSecret: data.hostSecret,
+              name: hostDisplayName,
+              gender: playerGender,
+              outfit: playerOutfit,
+              isHost: true,
+              ready: true,
+              x: spawn.x,
+              y: 0,
+              z: spawn.z,
+              yaw: Math.PI,
             }),
           );
         });
@@ -585,8 +1009,41 @@ export default function App() {
   };
 
   const handleHostStartGame = () => {
-    if (!hostRoomCode || !hostSecret) return;
+    if (!isHostRef.current || !hostRoomCode || !hostSecret) return;
+    const hostDisplayName = playerName.trim() || 'Guru (Hos)';
+    if (!playerName.trim()) {
+      setPlayerName(hostDisplayName);
+    }
+
+    const spawn = computeMultiplayerSpawn(myPlayerIdRef.current, true);
+    if (
+      Math.hypot(hudPos.playerX - PLAYER_SPAWN.x, hudPos.playerZ - PLAYER_SPAWN.z) < 0.4
+    ) {
+      worldRef.current?.teleportNear(spawn.x, spawn.z);
+    }
+
+    setIsHostUser(true);
+    isHostRef.current = true;
+    setRoomStatus('playing');
+
     if (!localRoomMode && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'player:join',
+          code: hostRoomCode,
+          playerId: myPlayerIdRef.current,
+          hostSecret,
+          name: hostDisplayName,
+          gender: playerGender,
+          outfit: playerOutfit,
+          isHost: true,
+          ready: true,
+          x: spawn.x,
+          y: 0,
+          z: spawn.z,
+          yaw: Math.PI,
+        }),
+      );
       wsRef.current.send(
         JSON.stringify({
           type: 'host:start',
@@ -595,33 +1052,38 @@ export default function App() {
         }),
       );
     }
-    setIsHostUser(true);
-    setRoomStatus('playing');
-    if (!playerName.trim()) {
-      setPlayerName('Guru (Hos)');
-    }
-    if (localRoomMode) {
-      saveLocalRoomState({
-        code: hostRoomCode,
-        hostSecret,
-        status: 'playing',
-        audioMeta: roomAudioMeta,
-        players: roomRoster,
-        updatedAt: Date.now(),
-      });
-      try {
-        localChannelRef.current?.postMessage({ type: 'room:started' });
-      } catch {
-        // ignore
-      }
-    }
+
+    saveLocalRoomState({
+      code: hostRoomCode,
+      hostSecret,
+      status: 'playing',
+      audioMeta: roomAudioMeta,
+      players: roomRoster,
+      updatedAt: Date.now(),
+    });
+    roomRelayRef.current?.send({
+      type: 'room:started',
+      senderId: myPlayerIdRef.current,
+      sentAt: Date.now(),
+      audioMeta: roomAudioMeta,
+    });
+    roomRelayRef.current?.send({
+      type: 'presence',
+      senderId: myPlayerIdRef.current,
+      sentAt: Date.now(),
+      player: {
+        ...buildLocalPlayerPayload(true),
+        name: hostDisplayName,
+        isHost: true,
+      },
+    });
     setHostLobbyOpen(false);
     setPhase('playing');
     document.body.dataset.state = 'playing';
   };
 
   const handleHostResetRoom = () => {
-    if (!hostRoomCode || !hostSecret) return;
+    if (!isHostRef.current || !hostRoomCode || !hostSecret) return;
     if (!localRoomMode && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(
         JSON.stringify({
@@ -630,7 +1092,6 @@ export default function App() {
           hostSecret,
         }),
       );
-      return;
     }
     setRoomStatus('lobby');
     const resetRoster = roomRoster.map((p) => ({
@@ -649,18 +1110,25 @@ export default function App() {
       players: resetRoster,
       updatedAt: Date.now(),
     });
-    try {
-      localChannelRef.current?.postMessage({ type: 'room:reset' });
-    } catch {
-      // ignore
+    roomRelayRef.current?.send({
+      type: 'room:reset',
+      senderId: myPlayerIdRef.current,
+      sentAt: Date.now(),
+    });
+    if (localRoomMode) {
+      showToast('Bilik berjaya ditetapkan semula.');
     }
-    showToast('Bilik berjaya ditetapkan semula.');
   };
 
-  // Student Join Room action
+  // Student Join Room action (strictly clears any host privileges)
   const handleJoinRoom = useCallback(
-    async (code: string, name: string, gender: GenderId): Promise<boolean> => {
-      const cleanCode = code.trim().toUpperCase();
+    async (
+      code: string,
+      name: string,
+      gender: GenderId,
+      outfit: OutfitId,
+    ): Promise<boolean> => {
+      const cleanCode = cleanRoomCodeInput(code);
       setRoomError(null);
       const res = await joinRoomWithFallback(cleanCode);
       if (res.mode === 'not_found') {
@@ -668,11 +1136,48 @@ export default function App() {
         return false;
       }
 
-      setJoinedRoomCode(res.code);
+      const spawn = computeMultiplayerSpawn(myPlayerIdRef.current, false);
+      worldRef.current?.teleportNear(spawn.x, spawn.z);
+
+      setHostRoomCode(null);
+      setHostSecret(null);
       setIsHostUser(false);
+      isHostRef.current = false;
+      setJoinedRoomCode(res.code);
+      joinedRoomRef.current = res.code;
       setLocalRoomMode(res.mode === 'local');
       setRoomStatus(res.status);
       setRoomAudioMeta(res.audioMeta);
+
+      // Always attach cross-device PublicRoomRelay & probe active Guru/peers
+      attachRoomRelay(res.code);
+      roomRelayRef.current?.send({
+        type: 'room:probe',
+        senderId: myPlayerIdRef.current,
+        sentAt: Date.now(),
+      });
+      roomRelayRef.current?.send({
+        type: 'presence',
+        senderId: myPlayerIdRef.current,
+        sentAt: Date.now(),
+        player: {
+          id: myPlayerIdRef.current,
+          name,
+          gender,
+          outfit,
+          isHost: false,
+          ready: false,
+          x: spawn.x,
+          y: 0,
+          z: spawn.z,
+          yaw: Math.PI,
+          moving: false,
+          score: 0,
+          cpDone: 0,
+          lives: MAX_LIVES,
+          boatState: null,
+        },
+      });
 
       if (res.mode === 'remote') {
         connectRoomSocket((ws) => {
@@ -683,44 +1188,24 @@ export default function App() {
               playerId: myPlayerIdRef.current,
               name,
               gender,
+              outfit,
+              isHost: false,
               ready: false,
-              x: PLAYER_SPAWN.x,
+              x: spawn.x,
               y: 0,
-              z: PLAYER_SPAWN.z,
+              z: spawn.z,
               yaw: Math.PI,
             }),
           );
         });
-      } else {
-        attachLocalChannel(res.code);
-        try {
-          localChannelRef.current?.postMessage({
-            type: 'player:join',
-            player: {
-              id: myPlayerIdRef.current,
-              name,
-              gender,
-              ready: false,
-              x: PLAYER_SPAWN.x,
-              y: 0,
-              z: PLAYER_SPAWN.z,
-              yaw: Math.PI,
-              moving: false,
-              score: 0,
-              cpDone: 0,
-              lives: MAX_LIVES,
-            },
-          });
-        } catch {
-          // ignore
-        }
       }
       return true;
     },
-    [attachLocalChannel, connectRoomSocket],
+    [attachRoomRelay, connectRoomSocket],
   );
 
   const handleMarkReadyAndPlay = useCallback(() => {
+    nahawandAudio.unlock();
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
@@ -734,6 +1219,12 @@ export default function App() {
           }),
         );
       }
+      roomRelayRef.current?.send({
+        type: 'presence',
+        senderId: myPlayerIdRef.current,
+        sentAt: Date.now(),
+        player: buildLocalPlayerPayload(true),
+      });
       if (roomStatus === 'playing' || localRoomMode) {
         setRoomWaitingForHost(false);
         setPhase('playing');
@@ -746,7 +1237,7 @@ export default function App() {
 
     setPhase('playing');
     document.body.dataset.state = 'playing';
-  }, [joinedRoomCode, localRoomMode, roomStatus]);
+  }, [joinedRoomCode, localRoomMode, roomStatus, buildLocalPlayerPayload]);
 
   const handleCollectItem = useCallback(
     (itemId: string) => {
@@ -803,20 +1294,27 @@ export default function App() {
       onCollectItem: handleCollectItem,
       onStationInteract: handleStationInteract,
       onVillagerGreet: handleVillagerGreet,
+      onBoatChange: (action, boatLabel) => {
+        showToast(
+          action === 'board'
+            ? `Menaiki ${boatLabel}. Pandu dengan W/S/A/D atau Kayu Bedik.`
+            : `Turun dari ${boatLabel} ke darat.`,
+        );
+      },
       onHudUpdate: (snap) => setHudPos(snap),
       onOverviewChange: (overviewMode) =>
         setHudPos((prev) => ({ ...prev, overviewMode })),
       onCameraModeChange: (cameraMode) =>
         setHudPos((prev) => ({ ...prev, cameraMode })),
     });
-    world.setGender(playerGender);
+    world.setAvatarAppearance(playerGender, playerOutfit);
     world.setCollectiblePositions(itemPositions);
     world.setPhase(phaseRef.current);
     worldRef.current = world;
 
     return () => {
       window.clearTimeout(toastTimerRef.current);
-      closeLocalChannel();
+      closeRoomRelay();
       if (wsRef.current) {
         try {
           wsRef.current.close();
@@ -985,8 +1483,53 @@ export default function App() {
     }
   };
 
+  const leaderboardEntries = useMemo(
+    () =>
+      buildSortedLeaderboard(
+        {
+          id: myPlayerIdRef.current,
+          name: playerName.trim() || (isHostUser ? 'Guru (Hos)' : 'Pemain'),
+          gender: playerGender,
+          outfit: playerOutfit,
+          isHost: isHostUser,
+          ready: phase === 'playing',
+          score,
+          cpDone: completedStations.size,
+          lives,
+          boatId: hudPos.activeBoatState?.id ?? null,
+        },
+        roomRoster.map((r) => ({
+          id: r.id,
+          name: r.name,
+          gender: r.gender,
+          outfit: String(r.outfit || 'melayu_tradisi'),
+          isHost: Boolean(r.isHost),
+          ready: Boolean(r.ready),
+          score: r.score,
+          cpDone: r.cpDone,
+          lives: r.lives,
+          boatId: r.boatId ?? null,
+        })),
+      ),
+    [
+      playerName,
+      playerGender,
+      playerOutfit,
+      isHostUser,
+      phase,
+      score,
+      completedStations.size,
+      lives,
+      hudPos.activeBoatState?.id,
+      roomRoster,
+    ],
+  );
+
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#16241b]">
+    <div
+      onPointerDown={() => nahawandAudio.unlock()}
+      className="relative w-full h-[100dvh] overflow-hidden bg-[#16241b]"
+    >
       {/* Dedicated isolated WebGL canvas mount */}
       <div
         ref={canvasMountRef}
@@ -1000,20 +1543,27 @@ export default function App() {
           introStep={introStep}
           playerName={playerName}
           playerGender={playerGender}
+          playerOutfit={playerOutfit}
           roomCodeInput={roomCodeInput}
           joinedRoomCode={joinedRoomCode}
+          isRoomInvite={Boolean(initialRoomParam)}
           roomWaitingForHost={roomWaitingForHost}
           roomError={roomError}
-          roomPlayerCount={roomRoster.length}
+          roomPlayerCount={leaderboardEntries.length}
           onChangeIntroStep={setIntroStep}
           onChangePlayerName={setPlayerName}
           onSelectGender={setPlayerGender}
+          onSelectOutfit={setPlayerOutfit}
           onChangeRoomCodeInput={setRoomCodeInput}
           onJoinRoom={handleJoinRoom}
           onMarkReadyAndPlay={handleMarkReadyAndPlay}
           onOpenNota={() => setNotaOpen(true)}
-          onOpenTeacherAudio={() => setTeacherAudioOpen(true)}
-          onOpenHostLobby={() => setHostLobbyOpen(true)}
+          onOpenTeacherAudio={() => {
+            if (!joinedRoomCode) setTeacherAudioOpen(true);
+          }}
+          onOpenHostLobby={() => {
+            if (!joinedRoomCode) setHostLobbyOpen(true);
+          }}
         />
       )}
 
@@ -1035,8 +1585,11 @@ export default function App() {
           nearbyStationId={hudPos.nearbyStationId}
           nearbyVillager={hudPos.nearbyVillager}
           nearbyDoor={hudPos.nearbyDoor}
+          nearbyBoat={hudPos.nearbyBoat}
+          activeBoat={hudPos.activeBoat}
           insideBuildingName={hudPos.insideBuildingName}
           remotePlayers={remotePlayers}
+          leaderboardEntries={leaderboardEntries}
           roomCode={activeRoomCode}
           isHost={isHostUser}
           overviewMode={hudPos.overviewMode}
@@ -1046,13 +1599,18 @@ export default function App() {
           toastMessage={toastMessage}
           onToggleMute={handleToggleMute}
           onOpenNota={() => setNotaOpen(true)}
-          onOpenTeacherAudio={() => setTeacherAudioOpen(true)}
+          onOpenTeacherAudio={() => {
+            if (!activeRoomCode || isHostUser) setTeacherAudioOpen(true);
+          }}
           onToggleOverview={handleToggleOverview}
           onToggleCameraMode={() => worldRef.current?.toggleCameraMode()}
           onZoomIn={() => worldRef.current?.zoomIn()}
           onZoomOut={() => worldRef.current?.zoomOut()}
           onToggleDoor={(doorId) => {
             worldRef.current?.toggleDoor(doorId);
+          }}
+          onToggleBoat={(boatId) => {
+            worldRef.current?.toggleBoat(boatId);
           }}
           onPause={() => {
             nahawandAudio.stopPhrase();
@@ -1093,8 +1651,8 @@ export default function App() {
         />
       )}
 
-      {/* Standalone Teacher Audio Manager Modal */}
-      {teacherAudioOpen && (
+      {/* Standalone Teacher Audio Manager Modal (Host / Solo only) */}
+      {teacherAudioOpen && (!activeRoomCode || isHostUser) && (
         <TeacherAudioModal
           roomCode={activeRoomCode}
           hostSecret={hostSecret}
@@ -1105,13 +1663,14 @@ export default function App() {
       )}
 
       {/* Teacher Host Room & QR Lobby Modal */}
-      {hostLobbyOpen && (
+      {hostLobbyOpen && !joinedRoomCode && (
         <HostLobbyModal
           roomCode={hostRoomCode}
           hostSecret={hostSecret}
           roomStatus={roomStatus}
           isLocalRoom={localRoomMode}
-          players={roomRoster}
+          myPlayerId={myPlayerIdRef.current}
+          players={leaderboardEntries}
           roomAudioMeta={roomAudioMeta}
           busyCreating={busyCreatingRoom}
           onCreateRoom={() => void handleCreateHostRoom()}

@@ -8,12 +8,14 @@ import {
   VILLAGER_NPCS,
   type CollectibleItem,
   type GenderId,
+  type OutfitId,
   type StationId,
   type Vec2,
   type VillagerNpcConfig,
 } from '../game/nahawandData';
 import {
   BUILDING_INTERIORS,
+  COASTAL_BOATS,
   ROUNDABOUT,
   clampAndResolvePlayerPosition,
   coastlineX,
@@ -22,20 +24,28 @@ import {
   findNearbyDoor,
   findNearbyStation,
   findNearbyVillager,
+  findNearestAvailableBoat,
+  findSafeDisembarkSpot,
   getContainingBuildingId,
   getInteriorFloorHeight,
+  getOceanWaveHeight,
   getTimeOfDayInfo,
   getTrafficLightState,
   groundHeightAt,
   isOnCoastalJetty,
   isOnKampungPath,
   isOnTownRoad,
+  stepBoatMotion,
+  type BoatKind,
+  type BoatSyncState,
   type DoorDefinition,
   type TimeOfDayPhase,
 } from '../game/gameLogic';
 import { createProceduralTextures } from './proceduralTextures';
 import {
   createArnab,
+  createAyam,
+  createBotNelayan,
   createBurung,
   createCoastalJetty,
   createCoastalRock,
@@ -57,6 +67,7 @@ import {
   createVillagerCharacter,
   type BirdRig,
   type CatRig,
+  type ChickenRig,
   type DuckRig,
   type GoatRig,
   type PlayerRig,
@@ -98,6 +109,7 @@ export interface ProjectedBubble {
   screenY: number;
   isGreeting?: boolean;
   isRemotePlayer?: boolean;
+  isHost?: boolean;
 }
 
 export interface NearbyVillagerInfo {
@@ -112,15 +124,24 @@ export interface NearbyDoorInfo {
   isOpen: boolean;
 }
 
+export interface NearbyBoatInfo {
+  id: string;
+  label: string;
+  kind: BoatKind;
+}
+
 export interface RemotePlayerState {
   id: string;
   name: string;
   gender: GenderId;
+  outfit: OutfitId;
+  isHost?: boolean;
   x: number;
   y: number;
   z: number;
   yaw: number;
   moving: boolean;
+  boatState?: BoatSyncState | null;
 }
 
 export interface WorldHudSnapshot {
@@ -132,6 +153,9 @@ export interface WorldHudSnapshot {
   nearbyStationId: StationId | null;
   nearbyVillager: NearbyVillagerInfo | null;
   nearbyDoor: NearbyDoorInfo | null;
+  nearbyBoat: NearbyBoatInfo | null;
+  activeBoat: NearbyBoatInfo | null;
+  activeBoatState: BoatSyncState | null;
   insideBuildingName: string | null;
   overviewMode: boolean;
   cameraMode: CameraMode;
@@ -143,6 +167,7 @@ export interface KampungWorldCallbacks {
   onCollectItem: (itemId: CollectibleItem['id']) => void;
   onStationInteract: (stationId: StationId) => void;
   onVillagerGreet?: (villager: NearbyVillagerInfo) => void;
+  onBoatChange?: (action: 'board' | 'disembark', boatLabel: string) => void;
   onHudUpdate: (snapshot: WorldHudSnapshot) => void;
   onOverviewChange?: (overviewMode: boolean) => void;
   onCameraModeChange?: (cameraMode: CameraMode) => void;
@@ -251,6 +276,8 @@ interface RemoteAvatarEntry {
   rig: PlayerRig;
   name: string;
   gender: GenderId;
+  outfit: OutfitId;
+  isHost?: boolean;
   curX: number;
   curY: number;
   curZ: number;
@@ -261,6 +288,33 @@ interface RemoteAvatarEntry {
   targetYaw: number;
   moving: boolean;
   walkPhase: number;
+  boatId: string | null;
+}
+
+interface CoastalBoatEntry {
+  id: string;
+  label: string;
+  kind: BoatKind;
+  maxSpeed: number;
+  turnSpeed: number;
+  spawnX: number;
+  spawnZ: number;
+  spawnYaw: number;
+  x: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  roll: number;
+  pitch: number;
+  phase: number;
+  group: THREE.Group;
+  propeller?: THREE.Object3D;
+  wakeTimer: number;
+  remoteDriverId: string | null;
+  remoteMoving: boolean;
+  remoteTargetX: number;
+  remoteTargetZ: number;
+  remoteTargetYaw: number;
 }
 
 export class KampungWorld {
@@ -295,6 +349,7 @@ export class KampungWorld {
   private nightLampMeshes: THREE.Mesh[] = [];
 
   private playerGender: GenderId = 'lelaki';
+  private playerOutfit: OutfitId = 'melayu_tradisi';
   private playerRig: PlayerRig;
   private playerX = PLAYER_SPAWN.x;
   private playerY = 0;
@@ -352,7 +407,9 @@ export class KampungWorld {
   private pointerNdc = new THREE.Vector2();
 
   private waterUniforms = { uTime: { value: 0 } };
-  private sampans: { group: THREE.Group; baseY: number; phase: number }[] = [];
+  private boats: CoastalBoatEntry[] = [];
+  private activeBoatId: string | null = null;
+  private pendingBoatBoardId: string | null = null;
   private butterflies: THREE.Group[] = [];
 
   // Curved Open-World Roads, Traffic Lights & Vehicles
@@ -364,7 +421,7 @@ export class KampungWorld {
   // Remote multiplayer players
   private remotePlayers = new Map<string, RemoteAvatarEntry>();
 
-  // Villagers & 5 Animal Species
+  // Villagers & 6 Realistic Animal Species
   private villagers: VillagerState[] = [];
   private activeBubbles: ActiveBubble[] = [];
   private bubbleRotateTimer = 0;
@@ -379,7 +436,13 @@ export class KampungWorld {
     phase: number;
   }[] = [];
   private perchedBirds: { rig: BirdRig; phase: number }[] = [];
-  private cats: { rig: CatRig; phase: number }[] = [];
+  private cats: {
+    rig: CatRig;
+    baseX: number;
+    baseZ: number;
+    baseYaw: number;
+    phase: number;
+  }[] = [];
   private rabbits: {
     rig: RabbitRig;
     baseX: number;
@@ -388,6 +451,13 @@ export class KampungWorld {
   }[] = [];
   private goats: {
     rig: GoatRig;
+    baseX: number;
+    baseZ: number;
+    baseYaw: number;
+    phase: number;
+  }[] = [];
+  private chickens: {
+    rig: ChickenRig;
     baseX: number;
     baseZ: number;
     phase: number;
@@ -544,7 +614,7 @@ export class KampungWorld {
     this.scene.add(this.targetRingMesh);
 
     // Player
-    this.playerRig = createPlayerCharacter(this.textures, this.playerGender);
+    this.playerRig = createPlayerCharacter(this.textures, this.playerGender, this.playerOutfit);
     this.playerY = groundHeightAt(this.playerX, this.playerZ);
     this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
     this.playerRig.root.rotation.y = this.playerYaw;
@@ -832,26 +902,51 @@ export class KampungWorld {
     foam.position.y = -0.16;
     this.scene.add(foam);
 
-    // Coastal Wooden Jetty (CP 4)
+    // Coastal Wooden Jetty (CP 4 station ring sits at the shore entrance; planks stay freely walkable)
     const jetty = createCoastalJetty(this.textures);
     jetty.position.set(24.2, 0, 2.0);
-    jetty.userData.stationId = 'jeti';
+    jetty.userData.walkableJetty = true;
     this.scene.add(jetty);
     this.clickTargets.push(jetty);
 
-    // Bobbing Wooden Sampans
-    const sampan1 = createSampanBoat(this.textures);
-    sampan1.position.set(35.8, -0.14, 6.4);
-    sampan1.rotation.y = 0.42;
-    this.scene.add(sampan1);
-    this.sampans.push({ group: sampan1, baseY: -0.14, phase: 0 });
-
-    const sampan2 = createSampanBoat(this.textures);
-    sampan2.position.set(34.5, -0.15, -14.2);
-    sampan2.rotation.y = -0.55;
-    sampan2.scale.setScalar(0.86);
-    this.scene.add(sampan2);
-    this.sampans.push({ group: sampan2, baseY: -0.15, phase: 2.1 });
+    // Interactive Coastal Sampans & Bot Nelayan (Boardable + Steerable + Multiplayer Synced)
+    COASTAL_BOATS.forEach((def, idx) => {
+      const group =
+        def.kind === 'bot'
+          ? createBotNelayan(this.textures)
+          : createSampanBoat(this.textures);
+      const y = getOceanWaveHeight(def.x, def.z, 0) + 0.06;
+      group.position.set(def.x, y, def.z);
+      group.rotation.y = def.yaw;
+      group.userData.boatId = def.id;
+      this.scene.add(group);
+      this.clickTargets.push(group);
+      this.boats.push({
+        id: def.id,
+        label: def.label,
+        kind: def.kind,
+        maxSpeed: def.maxSpeed,
+        turnSpeed: def.turnSpeed,
+        spawnX: def.x,
+        spawnZ: def.z,
+        spawnYaw: def.yaw,
+        x: def.x,
+        z: def.z,
+        yaw: def.yaw,
+        speed: 0,
+        roll: 0,
+        pitch: 0,
+        phase: idx * 1.9,
+        group,
+        propeller: group.getObjectByName('boatPropeller'),
+        wakeTimer: 0,
+        remoteDriverId: null,
+        remoteMoving: false,
+        remoteTargetX: def.x,
+        remoteTargetZ: def.z,
+        remoteTargetYaw: def.yaw,
+      });
+    });
 
     // Coastal Rocks
     const rockSpots = [
@@ -1390,17 +1485,18 @@ export class KampungWorld {
       this.perchedBirds.push({ rig, phase: idx * 2.1 });
     });
 
-    // Kucing
+    // Kucing (Kampung Ginger & Tabby Grey)
     const catSpots: [number, number, number, number][] = [
       [2.2, 1.5, -0.7, 0xd98a42],
       [-12.2, -13.0, 0.9, 0x8792a1],
+      [-2.8, 17.5, 0.3, 0xc27836],
     ];
     catSpots.forEach(([cx, cz, yaw, fur], idx) => {
       const rig = createKucing(this.textures, fur);
       rig.root.position.set(cx, groundHeightAt(cx, cz), cz);
       rig.root.rotation.y = yaw;
       this.scene.add(rig.root);
-      this.cats.push({ rig, phase: idx * 1.8 });
+      this.cats.push({ rig, baseX: cx, baseZ: cz, baseYaw: yaw, phase: idx * 1.8 });
     });
 
     // Arnab
@@ -1418,7 +1514,7 @@ export class KampungWorld {
 
     // Kambing
     const goatSpots: [number, number, number, number][] = [
-      [-21.2, 4.2, 0.7, 0xd6d3d1],
+      [-21.2, 4.2, 0.7, 0xe2ddd4],
       [-23.0, 6.2, -0.9, 0x78553a],
       [-15.2, 20.2, 1.4, 0xe7e5e4],
     ];
@@ -1427,7 +1523,22 @@ export class KampungWorld {
       rig.root.position.set(gx, groundHeightAt(gx, gz), gz);
       rig.root.rotation.y = yaw;
       this.scene.add(rig.root);
-      this.goats.push({ rig, baseX: gx, baseZ: gz, phase: idx * 1.9 });
+      this.goats.push({ rig, baseX: gx, baseZ: gz, baseYaw: yaw, phase: idx * 1.9 });
+    });
+
+    // Ayam Jantan & Ayam Betina Kampung
+    const chickenSpots: [number, number, boolean, number][] = [
+      [-6.5, 16.5, true, 0xb45309],
+      [-5.2, 17.8, false, 0xd6b078],
+      [9.4, 7.6, true, 0x9a3412],
+      [10.8, 6.2, false, 0xf3e8c8],
+      [-16.2, -13.6, false, 0xc29b61],
+    ];
+    chickenSpots.forEach(([ax, az, isRooster, col], idx) => {
+      const rig = createAyam(this.textures, isRooster, col);
+      rig.root.position.set(ax, groundHeightAt(ax, az), az);
+      this.scene.add(rig.root);
+      this.chickens.push({ rig, baseX: ax, baseZ: az, phase: idx * 1.75 });
     });
 
     // Itik
@@ -1478,20 +1589,38 @@ export class KampungWorld {
       }
     });
 
+    // Clear stale remote boat drivers before applying latest synced boat states
+    for (const boat of this.boats) {
+      if (boat.remoteDriverId && !incomingIds.has(boat.remoteDriverId)) {
+        boat.remoteDriverId = null;
+        boat.remoteMoving = false;
+      }
+    }
+
+    const activeRemoteDrivers = new Map<string, RemotePlayerState>();
+
     for (const p of players) {
+      const outfit: OutfitId = p.outfit ?? 'melayu_tradisi';
+      const boatId = p.boatState?.id ?? null;
+      if (p.boatState && p.boatState.id) {
+        activeRemoteDrivers.set(p.boatState.id, p);
+      }
+
       const existing = this.remotePlayers.get(p.id);
-      if (existing && existing.gender === p.gender) {
+      if (existing && existing.gender === p.gender && existing.outfit === outfit) {
         existing.name = p.name;
+        existing.isHost = p.isHost;
         existing.targetX = p.x;
         existing.targetY = p.y;
         existing.targetZ = p.z;
         existing.targetYaw = p.yaw;
         existing.moving = p.moving;
+        existing.boatId = boatId;
       } else {
         if (existing) {
           this.scene.remove(existing.rig.root);
         }
-        const rig = createPlayerCharacter(this.textures, p.gender);
+        const rig = createPlayerCharacter(this.textures, p.gender, outfit);
         rig.root.position.set(p.x, p.y, p.z);
         rig.root.rotation.y = p.yaw;
         this.scene.add(rig.root);
@@ -1499,6 +1628,8 @@ export class KampungWorld {
           rig,
           name: p.name,
           gender: p.gender,
+          outfit,
+          isHost: p.isHost,
           curX: p.x,
           curY: p.y,
           curZ: p.z,
@@ -1509,7 +1640,27 @@ export class KampungWorld {
           targetYaw: p.yaw,
           moving: p.moving,
           walkPhase: 0,
+          boatId,
         });
+      }
+    }
+
+    // Apply synced remote boat coordinates
+    for (const boat of this.boats) {
+      if (boat.id === this.activeBoatId) {
+        boat.remoteDriverId = null;
+        continue;
+      }
+      const driver = activeRemoteDrivers.get(boat.id);
+      if (driver && driver.boatState) {
+        boat.remoteDriverId = driver.id;
+        boat.remoteTargetX = driver.boatState.x;
+        boat.remoteTargetZ = driver.boatState.z;
+        boat.remoteTargetYaw = driver.boatState.yaw;
+        boat.remoteMoving = driver.boatState.moving;
+      } else {
+        boat.remoteDriverId = null;
+        boat.remoteMoving = false;
       }
     }
   }
@@ -1609,6 +1760,7 @@ export class KampungWorld {
   }
 
   private getNearbyDoorInfo(): NearbyDoorInfo | null {
+    if (this.activeBoatId) return null;
     const d: DoorDefinition | null = findNearbyDoor(this.playerX, this.playerZ, 3.9);
     if (!d) return null;
     return {
@@ -1616,6 +1768,99 @@ export class KampungWorld {
       label: d.label,
       isOpen: this.openDoorIds.has(d.id),
     };
+  }
+
+  private getOccupiedBoatIds(): Set<string> {
+    const occupied = new Set<string>();
+    for (const boat of this.boats) {
+      if (boat.remoteDriverId) occupied.add(boat.id);
+    }
+    return occupied;
+  }
+
+  private getNearbyBoatInfo(): NearbyBoatInfo | null {
+    if (this.activeBoatId) return null;
+    const found = findNearestAvailableBoat(
+      this.playerX,
+      this.playerZ,
+      this.boats,
+      this.getOccupiedBoatIds(),
+      6.2,
+    );
+    if (!found) return null;
+    return { id: found.id, label: found.label, kind: found.kind };
+  }
+
+  public boardBoat(boatId?: string): boolean {
+    if (this.activeBoatId) return false;
+    const occupied = this.getOccupiedBoatIds();
+    const boat = boatId
+      ? this.boats.find((b) => b.id === boatId && !occupied.has(b.id))
+      : findNearestAvailableBoat(this.playerX, this.playerZ, this.boats, occupied, 6.2);
+    if (!boat) return false;
+
+    const targetBoat = this.boats.find((b) => b.id === boat.id);
+    if (!targetBoat) return false;
+
+    this.activeBoatId = targetBoat.id;
+    this.walkTarget = null;
+    this.pendingStationInteract = null;
+    this.pendingBoatBoardId = null;
+    this.targetRingMesh.visible = false;
+    this.playerVy = 0;
+    this.onGround = true;
+
+    this.playerX = targetBoat.x;
+    this.playerZ = targetBoat.z;
+    this.playerY = getOceanWaveHeight(targetBoat.x, targetBoat.z, this.elapsedTotal) + 0.34;
+    this.playerYaw = targetBoat.yaw + Math.PI / 2;
+
+    nahawandAudio.playSfx('pickup');
+    this.emitBurst(targetBoat.x, this.playerY + 0.6, targetBoat.z);
+    this.callbacks.onBoatChange?.('board', targetBoat.label);
+    this.emitHudImmediate();
+    return true;
+  }
+
+  public disembarkBoat(): boolean {
+    if (!this.activeBoatId) return false;
+    const boat = this.boats.find((b) => b.id === this.activeBoatId);
+    const label = boat?.label ?? 'Bot';
+    const landing = findSafeDisembarkSpot(
+      boat ? boat.x : this.playerX,
+      boat ? boat.z : this.playerZ,
+      this.openDoorIds,
+    );
+
+    if (boat) {
+      boat.speed = 0;
+      boat.roll = 0;
+      boat.pitch = 0;
+    }
+
+    this.activeBoatId = null;
+    this.playerX = landing.x;
+    this.playerZ = landing.z;
+    this.playerY = this.computeFloorY(landing.x, landing.z);
+    this.playerVy = 0;
+    this.onGround = true;
+    this.playerRig.leftLeg.rotation.x = 0;
+    this.playerRig.rightLeg.rotation.x = 0;
+    this.playerRig.leftArm.rotation.x = 0;
+    this.playerRig.rightArm.rotation.x = 0;
+
+    nahawandAudio.playSfx('step');
+    this.emitBurst(this.playerX, this.playerY + 0.9, this.playerZ);
+    this.callbacks.onBoatChange?.('disembark', label);
+    this.emitHudImmediate();
+    return true;
+  }
+
+  public toggleBoat(boatId?: string): boolean {
+    if (this.activeBoatId) {
+      return this.disembarkBoat();
+    }
+    return this.boardBoat(boatId);
   }
 
   public toggleDoor(doorId?: string): boolean {
@@ -1687,6 +1932,7 @@ export class KampungWorld {
 
   private bindEvents(): void {
     window.addEventListener('resize', this.onResize);
+    window.visualViewport?.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
@@ -1698,8 +1944,14 @@ export class KampungWorld {
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerUp);
     dom.addEventListener('wheel', this.onWheel, { passive: true });
+    dom.addEventListener('gesturestart', this.onGesturePrevent);
+    dom.addEventListener('gesturechange', this.onGesturePrevent);
     dom.addEventListener('webglcontextlost', this.onContextLost);
   }
+
+  private onGesturePrevent = (e: Event): void => {
+    e.preventDefault();
+  };
 
   private updateCameraProjections(): void {
     const w = this.container.clientWidth || window.innerWidth;
@@ -1744,9 +1996,27 @@ export class KampungWorld {
       this.zoomOut();
     }
     if (e.code === 'KeyE' && !e.repeat) {
+      if (this.activeBoatId) {
+        this.disembarkBoat();
+        return;
+      }
       const near = findNearbyStation(this.playerX, this.playerZ);
+      const nearBoat = this.getNearbyBoatInfo();
+      if (nearBoat && (!near || near === 'jeti')) {
+        // If standing right beside a boat at the shore/jetty, board if closer to boat than CP4 signpost
+        const st = near ? STATIONS.find((s) => s.id === near) : null;
+        const boat = this.boats.find((b) => b.id === nearBoat.id);
+        const distBoat = boat ? Math.hypot(this.playerX - boat.x, this.playerZ - boat.z) : 99;
+        const distSt = st ? Math.hypot(this.playerX - st.x, this.playerZ - st.z) : 99;
+        if (!st || distBoat < distSt) {
+          this.boardBoat(nearBoat.id);
+          return;
+        }
+      }
       if (near) {
         this.callbacks.onStationInteract(near);
+      } else if (nearBoat) {
+        this.boardBoat(nearBoat.id);
       } else {
         this.toggleDoor();
       }
@@ -1856,10 +2126,17 @@ export class KampungWorld {
     }
   };
 
-  private setWalkTarget(x: number, z: number, stationOnArrive: StationId | null = null): void {
+  private setWalkTarget(
+    x: number,
+    z: number,
+    stationOnArrive: StationId | null = null,
+    boatOnArrive: string | null = null,
+  ): void {
+    if (this.activeBoatId) return;
     const resolved = clampAndResolvePlayerPosition(x, z, 0.45, undefined, this.openDoorIds);
     this.walkTarget = { x: resolved.x, z: resolved.z };
     this.pendingStationInteract = stationOnArrive;
+    this.pendingBoatBoardId = boatOnArrive;
     const ty = this.computeFloorY(resolved.x, resolved.z);
     this.targetRingMesh.position.set(resolved.x, ty + 0.05, resolved.z);
     this.targetRingMesh.visible = true;
@@ -1882,11 +2159,37 @@ export class KampungWorld {
       this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
 
-      // 1. Check interactive objects (Door, NPC, Station, Collectible)
+      // 1. Check interactive objects (Boat, Door, NPC, Station, Collectible)
       const hits = this.raycaster.intersectObjects(this.clickTargets, true);
       if (hits.length > 0) {
         let obj: THREE.Object3D | null = hits[0].object;
         while (obj) {
+          if (obj.userData?.walkableJetty) {
+            const hitPt = hits[0].point;
+            if (this.overviewMode) this.setOverviewMode(false);
+            this.setWalkTarget(
+              THREE.MathUtils.clamp(hitPt.x, 24.4, 34.5),
+              THREE.MathUtils.clamp(hitPt.z, 1.0, 3.0),
+              null,
+            );
+            return;
+          }
+          if (obj.userData?.boatId) {
+            const boatId = obj.userData.boatId as string;
+            const boat = this.boats.find((b) => b.id === boatId);
+            if (boat && !this.activeBoatId) {
+              if (Math.hypot(this.playerX - boat.x, this.playerZ - boat.z) <= 6.2) {
+                this.boardBoat(boat.id);
+              } else if (Math.abs(boat.z - 2.0) <= 4.2 && boat.x <= 42) {
+                // Approach jetty-moored boats along the wooden pier so player never stalls on sand
+                this.setWalkTarget(34.4, 2.0, null, boat.id);
+              } else {
+                const shoreApproachX = Math.min(boat.x, coastlineX(boat.z) - 0.5);
+                this.setWalkTarget(shoreApproachX, boat.z, null, boat.id);
+              }
+            }
+            return;
+          }
           if (obj.userData?.doorId) {
             const dId = obj.userData.doorId as string;
             const b = BUILDING_INTERIORS.find((item) => item.door.id === dId);
@@ -1936,7 +2239,7 @@ export class KampungWorld {
       }
 
       // 2. Tap / Click anywhere on ground -> walk directly to tapped coordinate!
-      if (this.raycaster.ray.intersectPlane(_groundPlane, _rayHit)) {
+      if (!this.activeBoatId && this.raycaster.ray.intersectPlane(_groundPlane, _rayHit)) {
         if (this.overviewMode) {
           this.setOverviewMode(false);
         }
@@ -1969,14 +2272,31 @@ export class KampungWorld {
     e.preventDefault();
   };
 
-  public setGender(gender: GenderId): void {
-    if (this.playerGender === gender) return;
-    this.playerGender = gender;
+  private rebuildPlayerRig(): void {
     this.scene.remove(this.playerRig.root);
-    this.playerRig = createPlayerCharacter(this.textures, gender);
+    this.playerRig = createPlayerCharacter(this.textures, this.playerGender, this.playerOutfit);
     this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
     this.playerRig.root.rotation.y = this.playerYaw;
     this.scene.add(this.playerRig.root);
+  }
+
+  public setGender(gender: GenderId): void {
+    if (this.playerGender === gender) return;
+    this.playerGender = gender;
+    this.rebuildPlayerRig();
+  }
+
+  public setOutfit(outfit: OutfitId): void {
+    if (this.playerOutfit === outfit) return;
+    this.playerOutfit = outfit;
+    this.rebuildPlayerRig();
+  }
+
+  public setAvatarAppearance(gender: GenderId, outfit: OutfitId): void {
+    if (this.playerGender === gender && this.playerOutfit === outfit) return;
+    this.playerGender = gender;
+    this.playerOutfit = outfit;
+    this.rebuildPlayerRig();
   }
 
   public setOverviewMode(enabled: boolean): void {
@@ -2083,6 +2403,20 @@ export class KampungWorld {
   }
 
   public resetPlayer(): void {
+    this.activeBoatId = null;
+    this.pendingBoatBoardId = null;
+    for (const b of this.boats) {
+      b.x = b.spawnX;
+      b.z = b.spawnZ;
+      b.yaw = b.spawnYaw;
+      b.speed = 0;
+      b.roll = 0;
+      b.pitch = 0;
+      b.remoteDriverId = null;
+      b.group.position.set(b.x, getOceanWaveHeight(b.x, b.z, this.elapsedTotal) + 0.06, b.z);
+      b.group.rotation.set(0, b.yaw, 0);
+    }
+
     this.playerX = PLAYER_SPAWN.x;
     this.playerZ = PLAYER_SPAWN.z;
     this.playerY = this.computeFloorY(this.playerX, this.playerZ);
@@ -2120,6 +2454,10 @@ export class KampungWorld {
       ? BUILDING_INTERIORS.find((b) => b.id === containingId)?.name ?? null
       : null;
 
+    const activeBoatEntry = this.activeBoatId
+      ? this.boats.find((b) => b.id === this.activeBoatId) ?? null
+      : null;
+
     this.hudThrottleTimer = 0;
     this.callbacks.onHudUpdate({
       playerX: this.playerX,
@@ -2127,9 +2465,22 @@ export class KampungWorld {
       playerZ: this.playerZ,
       playerYaw: this.playerYaw,
       moving: this.isPlayerMoving,
-      nearbyStationId: findNearbyStation(this.playerX, this.playerZ),
-      nearbyVillager: this.getNearbyVillagerInfo(),
+      nearbyStationId: this.activeBoatId ? null : findNearbyStation(this.playerX, this.playerZ),
+      nearbyVillager: this.activeBoatId ? null : this.getNearbyVillagerInfo(),
       nearbyDoor: this.getNearbyDoorInfo(),
+      nearbyBoat: this.getNearbyBoatInfo(),
+      activeBoat: activeBoatEntry
+        ? { id: activeBoatEntry.id, label: activeBoatEntry.label, kind: activeBoatEntry.kind }
+        : null,
+      activeBoatState: activeBoatEntry
+        ? {
+            id: activeBoatEntry.id,
+            x: Number(activeBoatEntry.x.toFixed(2)),
+            z: Number(activeBoatEntry.z.toFixed(2)),
+            yaw: Number(activeBoatEntry.yaw.toFixed(3)),
+            moving: Math.abs(activeBoatEntry.speed) > 0.25,
+          }
+        : null,
       insideBuildingName: containingName,
       overviewMode: this.overviewMode,
       cameraMode: this.cameraMode,
@@ -2328,16 +2679,105 @@ export class KampungWorld {
     if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight')) moveRight += 1;
     if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) moveRight -= 1;
 
+    const isSprinting =
+      this.sprintHeld || this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight');
+
+    // =====================================================================
+    // ACTIVE BOAT / SAMPAN PILOTING MODE
+    // =====================================================================
+    if (this.activeBoatId) {
+      const boat = this.boats.find((b) => b.id === this.activeBoatId);
+      if (boat) {
+        const throttle = this.modalOpen ? 0 : THREE.MathUtils.clamp(moveForward, -1, 1);
+        const steer = this.modalOpen ? 0 : THREE.MathUtils.clamp(moveRight, -1, 1);
+        const nextMotion = stepBoatMotion(
+          {
+            x: boat.x,
+            z: boat.z,
+            yaw: boat.yaw,
+            speed: boat.speed,
+            roll: boat.roll,
+            pitch: boat.pitch,
+          },
+          {
+            throttle,
+            steer,
+            boost: isSprinting,
+            maxSpeed: boat.maxSpeed,
+            turnSpeed: boat.turnSpeed,
+          },
+          dt,
+        );
+
+        boat.x = nextMotion.x;
+        boat.z = nextMotion.z;
+        boat.yaw = nextMotion.yaw;
+        boat.speed = nextMotion.speed;
+        boat.roll = nextMotion.roll;
+        boat.pitch = nextMotion.pitch;
+
+        const waveY = getOceanWaveHeight(boat.x, boat.z, this.elapsedTotal) + 0.06;
+        const bobRoll = Math.sin(this.elapsedTotal * 1.65 + boat.phase) * 0.032;
+        const bobPitch = Math.cos(this.elapsedTotal * 1.25 + boat.phase) * 0.024;
+        boat.group.position.set(boat.x, waveY, boat.z);
+        boat.group.rotation.set(boat.roll + bobRoll, boat.yaw, boat.pitch + bobPitch);
+
+        if (boat.propeller && Math.abs(boat.speed) > 0.15) {
+          boat.propeller.rotation.x += boat.speed * dt * 3.8;
+        }
+
+        // Gentle water splash wake behind stern while moving
+        boat.wakeTimer -= dt;
+        if (Math.abs(boat.speed) > 1.2 && boat.wakeTimer <= 0) {
+          boat.wakeTimer = 0.18;
+          const sternX = boat.x - Math.cos(boat.yaw) * 2.1;
+          const sternZ = boat.z + Math.sin(boat.yaw) * 2.1;
+          this.emitBurst(sternX, waveY + 0.06, sternZ);
+        }
+
+        // Seat player securely inside the boat bench facing the bow (+X local = boat.yaw + PI/2)
+        const seatLocalX = boat.kind === 'bot' ? -0.35 : 0.05;
+        this.playerX = boat.x + Math.cos(boat.yaw) * seatLocalX;
+        this.playerZ = boat.z - Math.sin(boat.yaw) * seatLocalX;
+        this.playerY = waveY + (boat.kind === 'bot' ? 0.56 : 0.36);
+        this.playerYaw = boat.yaw + Math.PI / 2;
+        this.isPlayerMoving = Math.abs(boat.speed) > 0.25;
+        this.jumpQueued = false;
+
+        this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+        this.playerRig.root.rotation.set(0, this.playerYaw, 0);
+        this.playerRig.bodyGroup.scale.set(1, 1, 1);
+
+        // Seated rowing / steering pose
+        const rowCycle = Math.sin(this.elapsedTotal * 4.5) * (Math.abs(boat.speed) > 0.3 ? 0.22 : 0.03);
+        this.playerRig.leftLeg.rotation.x = -0.95;
+        this.playerRig.rightLeg.rotation.x = -0.95;
+        this.playerRig.leftArm.rotation.x = -0.55 + rowCycle;
+        this.playerRig.rightArm.rotation.x = -0.55 + rowCycle;
+        this.playerRig.headGroup.rotation.y = THREE.MathUtils.clamp(-steer * 0.28, -0.35, 0.35);
+        this.playerRig.shadowDisc.visible = false;
+
+        // Keep lighting & camera smoothly tracking the boat across the ocean!
+        this.sunLight.position.set(this.playerX + 42, this.playerY + 56, this.playerZ + 30);
+        this.sunLight.target.position.set(this.playerX, this.playerY, this.playerZ);
+        this.updateActiveCamera(dt);
+        return;
+      } else {
+        this.activeBoatId = null;
+      }
+    }
+
+    this.playerRig.shadowDisc.visible = true;
+
     const manualLen = Math.hypot(moveRight, moveForward);
     if (manualLen > 0.05) {
       this.walkTarget = null;
       this.pendingStationInteract = null;
+      this.pendingBoatBoardId = null;
       this.targetRingMesh.visible = false;
     }
 
     let moving = false;
-    const isSprinting =
-      this.sprintHeld || this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight');
     const baseSpeed = isSprinting ? 8.8 * 1.55 : 8.8;
     let speed = baseSpeed;
 
@@ -2364,6 +2804,18 @@ export class KampungWorld {
       const dz = this.walkTarget.z - this.playerZ;
       const dist = Math.hypot(dx, dz);
 
+      if (this.pendingBoatBoardId) {
+        const targetBoat = this.boats.find((b) => b.id === this.pendingBoatBoardId);
+        if (targetBoat && Math.hypot(this.playerX - targetBoat.x, this.playerZ - targetBoat.z) <= 6.2) {
+          const bId = targetBoat.id;
+          this.walkTarget = null;
+          this.pendingBoatBoardId = null;
+          this.targetRingMesh.visible = false;
+          this.boardBoat(bId);
+          return;
+        }
+      }
+
       if (this.pendingStationInteract) {
         const st = STATIONS.find((s) => s.id === this.pendingStationInteract);
         if (st && Math.hypot(this.playerX - st.x, this.playerZ - st.z) <= st.interactRadius) {
@@ -2378,6 +2830,7 @@ export class KampungWorld {
       if (this.walkTarget && dist <= 0.42) {
         this.walkTarget = null;
         this.pendingStationInteract = null;
+        this.pendingBoatBoardId = null;
         this.targetRingMesh.visible = false;
       } else if (this.walkTarget) {
         moving = true;
@@ -2400,6 +2853,7 @@ export class KampungWorld {
       if (this.walkTarget && movedDist < speed * dt * 0.15) {
         this.walkTarget = null;
         this.pendingStationInteract = null;
+        this.pendingBoatBoardId = null;
         this.targetRingMesh.visible = false;
       }
 
@@ -2460,6 +2914,9 @@ export class KampungWorld {
     this.playerRig.rightLeg.rotation.x = -swing;
     this.playerRig.leftArm.rotation.x = -swing * 0.8;
     this.playerRig.rightArm.rotation.x = swing * 0.8;
+    this.playerRig.headGroup.rotation.y = moving
+      ? Math.sin(this.walkPhase * 0.5) * 0.05
+      : Math.sin(this.elapsedTotal * 1.1) * 0.08;
 
     this.playerRig.shadowDisc.position.y = floorY - this.playerY + 0.025;
     const heightScale = Math.max(0.55, 1 - (this.playerY - floorY) * 0.12);
@@ -2486,6 +2943,11 @@ export class KampungWorld {
     // Keep Directional Shadow Frustum centered cleanly on player
     this.sunLight.position.set(this.playerX + 42, this.playerY + 56, this.playerZ + 30);
     this.sunLight.target.position.set(this.playerX, this.playerY, this.playerZ);
+
+    this.updateActiveCamera(dt);
+  }
+
+  private updateActiveCamera(dt: number): void {
 
     // Camera Updates (Isometric vs Third-Person)
     if (this.cameraMode === 'third_person' && !this.overviewMode) {
@@ -2684,16 +3146,29 @@ export class KampungWorld {
       rp.rig.root.position.set(rp.curX, rp.curY, rp.curZ);
       rp.rig.root.rotation.y = rp.curYaw;
 
-      const distMoved = Math.hypot(rp.targetX - rp.curX, rp.targetZ - rp.curZ);
-      const activeMove = rp.moving || distMoved > 0.12;
-      if (activeMove) {
-        rp.walkPhase += 11 * dt;
+      if (rp.boatId) {
+        const rowCycle = Math.sin(this.elapsedTotal * 4.5) * (rp.moving ? 0.2 : 0.03);
+        rp.rig.leftLeg.rotation.x = -0.95;
+        rp.rig.rightLeg.rotation.x = -0.95;
+        rp.rig.leftArm.rotation.x = -0.55 + rowCycle;
+        rp.rig.rightArm.rotation.x = -0.55 + rowCycle;
+        rp.rig.shadowDisc.visible = false;
+      } else {
+        rp.rig.shadowDisc.visible = true;
+        const distMoved = Math.hypot(rp.targetX - rp.curX, rp.targetZ - rp.curZ);
+        const activeMove = rp.moving || distMoved > 0.12;
+        if (activeMove) {
+          rp.walkPhase += 11 * dt;
+        }
+        const swing = activeMove ? Math.sin(rp.walkPhase) * 0.65 : 0;
+        rp.rig.leftLeg.rotation.x = swing;
+        rp.rig.rightLeg.rotation.x = -swing;
+        rp.rig.leftArm.rotation.x = -swing * 0.8;
+        rp.rig.rightArm.rotation.x = swing * 0.8;
+        rp.rig.headGroup.rotation.y = activeMove
+          ? Math.sin(rp.walkPhase * 0.5) * 0.06
+          : Math.sin(this.elapsedTotal * 1.2 + rp.curX) * 0.1;
       }
-      const swing = activeMove ? Math.sin(rp.walkPhase) * 0.65 : 0;
-      rp.rig.leftLeg.rotation.x = swing;
-      rp.rig.rightLeg.rotation.x = -swing;
-      rp.rig.leftArm.rotation.x = -swing * 0.8;
-      rp.rig.rightArm.rotation.x = swing * 0.8;
     });
   }
 
@@ -2705,11 +3180,28 @@ export class KampungWorld {
     this.updateTrafficAndCrossings(dt);
     this.updateRemotePlayers(dt);
 
-    // Gentle Sampan rocking
-    this.sampans.forEach((s) => {
-      s.group.position.y = s.baseY + Math.sin(elapsed * 1.45 + s.phase) * 0.08;
-      s.group.rotation.z = Math.sin(elapsed * 1.15 + s.phase) * 0.045;
-      s.group.rotation.x = Math.cos(elapsed * 1.0 + s.phase) * 0.03;
+    // Coastal Boats & Sampans (Remote synced or calm floating wave buoyancy)
+    const boatDamp = 1 - Math.exp(-8 * dt);
+    this.boats.forEach((b) => {
+      if (b.id === this.activeBoatId) return; // Locally piloted boat updated in updatePlayer
+
+      if (b.remoteDriverId) {
+        b.x = THREE.MathUtils.lerp(b.x, b.remoteTargetX, boatDamp);
+        b.z = THREE.MathUtils.lerp(b.z, b.remoteTargetZ, boatDamp);
+        let yDiff = b.remoteTargetYaw - b.yaw;
+        while (yDiff > Math.PI) yDiff -= Math.PI * 2;
+        while (yDiff < -Math.PI) yDiff += Math.PI * 2;
+        b.yaw += yDiff * boatDamp;
+        if (b.propeller && b.remoteMoving) {
+          b.propeller.rotation.x += 12 * dt;
+        }
+      }
+
+      const waveY = getOceanWaveHeight(b.x, b.z, elapsed) + 0.06;
+      const roll = Math.sin(elapsed * 1.45 + b.phase) * 0.04;
+      const pitch = Math.cos(elapsed * 1.05 + b.phase) * 0.03;
+      b.group.position.set(b.x, waveY, b.z);
+      b.group.rotation.set(roll, b.yaw, pitch);
     });
 
     // Floating & rotating collectible props
@@ -2803,25 +3295,21 @@ export class KampungWorld {
 
       if (isWalking) {
         const s = Math.sin(v.walkPhase);
-        v.rig.leftFoot.position.z = 0.03 + s * 0.14;
-        v.rig.leftFoot.position.y = 0.04 + Math.max(0, s) * 0.04;
-        v.rig.rightFoot.position.z = 0.03 - s * 0.14;
-        v.rig.rightFoot.position.y = 0.04 + Math.max(0, -s) * 0.04;
+        v.rig.leftLeg.rotation.x = s * 0.48;
+        v.rig.rightLeg.rotation.x = -s * 0.48;
 
-        v.rig.bodyGroup.position.y = Math.abs(s) * 0.055;
-        v.rig.bodyGroup.rotation.x = THREE.MathUtils.damp(v.rig.bodyGroup.rotation.x, 0.06, 10, dt);
+        v.rig.bodyGroup.position.y = Math.abs(s) * 0.045;
+        v.rig.bodyGroup.rotation.x = THREE.MathUtils.damp(v.rig.bodyGroup.rotation.x, 0.05, 10, dt);
         v.rig.headGroup.rotation.x = THREE.MathUtils.damp(v.rig.headGroup.rotation.x, 0, 10, dt);
         v.rig.headGroup.rotation.y = Math.sin(t * 1.4) * 0.12;
         v.rig.headGroup.rotation.z = 0;
 
-        v.rig.rightArm.rotation.x = -s * 0.48;
+        v.rig.rightArm.rotation.x = -s * 0.46;
         v.rig.rightArm.rotation.z = THREE.MathUtils.damp(v.rig.rightArm.rotation.z, 0, 10, dt);
-        v.rig.leftArm.rotation.x = s * (hasLeftProp ? 0.18 : 0.48);
+        v.rig.leftArm.rotation.x = s * (hasLeftProp ? 0.18 : 0.46);
       } else {
-        v.rig.leftFoot.position.z = THREE.MathUtils.damp(v.rig.leftFoot.position.z, 0.03, 10, dt);
-        v.rig.leftFoot.position.y = THREE.MathUtils.damp(v.rig.leftFoot.position.y, 0.04, 10, dt);
-        v.rig.rightFoot.position.z = THREE.MathUtils.damp(v.rig.rightFoot.position.z, 0.03, 10, dt);
-        v.rig.rightFoot.position.y = THREE.MathUtils.damp(v.rig.rightFoot.position.y, 0.04, 10, dt);
+        v.rig.leftLeg.rotation.x = THREE.MathUtils.damp(v.rig.leftLeg.rotation.x, 0, 10, dt);
+        v.rig.rightLeg.rotation.x = THREE.MathUtils.damp(v.rig.rightLeg.rotation.x, 0, 10, dt);
 
         v.rig.bodyGroup.position.y = Math.sin(t * 2.1) * 0.02;
         v.rig.bodyGroup.rotation.x = THREE.MathUtils.damp(
@@ -2894,40 +3382,112 @@ export class KampungWorld {
       b.rig.rightWing.rotation.z = -flap;
     });
 
+    // Kucing (Natural prowling stride, tail swish, chest breath & alert head turn)
     this.cats.forEach((c) => {
-      c.rig.headGroup.rotation.y = Math.sin(elapsed * 1.1 + c.phase) * 0.3;
-      c.rig.tail.rotation.z = Math.sin(elapsed * 3.4 + c.phase) * 0.35;
+      const cycle = (elapsed * 0.42 + c.phase) % (Math.PI * 2);
+      const prowling = Math.sin(cycle) > 0.25;
+      if (prowling) {
+        const patrolA = elapsed * 0.35 + c.phase;
+        const cx = c.baseX + Math.cos(patrolA) * 0.9;
+        const cz = c.baseZ + Math.sin(patrolA) * 0.9;
+        c.rig.root.position.set(cx, groundHeightAt(cx, cz), cz);
+        c.rig.root.rotation.y = Math.atan2(-Math.sin(patrolA), Math.cos(patrolA));
+        const stride = Math.sin(elapsed * 5.2 + c.phase) * 0.42;
+        c.rig.frontLeftLeg.rotation.x = stride;
+        c.rig.backRightLeg.rotation.x = stride;
+        c.rig.frontRightLeg.rotation.x = -stride;
+        c.rig.backLeftLeg.rotation.x = -stride;
+      } else {
+        c.rig.frontLeftLeg.rotation.x = 0;
+        c.rig.frontRightLeg.rotation.x = 0;
+        c.rig.backLeftLeg.rotation.x = 0;
+        c.rig.backRightLeg.rotation.x = 0;
+      }
+      c.rig.headGroup.rotation.y = Math.sin(elapsed * 1.35 + c.phase) * 0.34;
+      c.rig.headGroup.rotation.x = Math.sin(elapsed * 0.95 + c.phase) * 0.08;
+      c.rig.tail.rotation.z = Math.sin(elapsed * 3.1 + c.phase) * 0.38;
     });
 
+    // Arnab (Bounding hop arc with hind-leg kick & ear inertia)
     this.rabbits.forEach((r) => {
-      const hopPhase = (elapsed * 2.2 + r.phase) % (Math.PI * 2);
+      const hopPhase = (elapsed * 2.4 + r.phase) % (Math.PI * 2);
       const hopArc = Math.max(0, Math.sin(hopPhase));
-      const wanderA = elapsed * 0.35 + r.phase;
-      const rx = r.baseX + Math.cos(wanderA) * 1.15;
-      const rz = r.baseZ + Math.sin(wanderA) * 1.15;
+      const wanderA = elapsed * 0.38 + r.phase;
+      const rx = r.baseX + Math.cos(wanderA) * 1.25;
+      const rz = r.baseZ + Math.sin(wanderA) * 1.25;
       const gy = groundHeightAt(rx, rz);
       r.rig.root.position.set(rx, gy, rz);
-      r.rig.bodyGroup.position.y = hopArc * 0.24;
+      r.rig.bodyGroup.position.y = hopArc * 0.25;
+      r.rig.bodyGroup.rotation.x = -hopArc * 0.22;
+      r.rig.backLeftLeg.rotation.x = hopArc * 0.52;
+      r.rig.backRightLeg.rotation.x = hopArc * 0.52;
+      r.rig.frontLeftLeg.rotation.x = -hopArc * 0.4;
+      r.rig.frontRightLeg.rotation.x = -hopArc * 0.4;
+      r.rig.earL.rotation.x = -0.14 - hopArc * 0.25;
+      r.rig.earR.rotation.x = -0.14 - hopArc * 0.25;
       r.rig.root.rotation.y = Math.atan2(-Math.sin(wanderA), Math.cos(wanderA));
     });
 
+    // Kambing (Slow meadow wander + head lowering to graze + tail wag)
     this.goats.forEach((g) => {
-      const graze = Math.sin(elapsed * 1.2 + g.phase);
-      g.rig.headGroup.rotation.x = graze > 0 ? 0.32 * graze : 0.05;
-      g.rig.tail.rotation.z = Math.sin(elapsed * 5.2 + g.phase) * 0.25;
+      const wander = Math.sin(elapsed * 0.32 + g.phase);
+      const gx = g.baseX + Math.cos(elapsed * 0.18 + g.phase) * 1.1;
+      const gz = g.baseZ + Math.sin(elapsed * 0.18 + g.phase) * 1.1;
+      g.rig.root.position.set(gx, groundHeightAt(gx, gz), gz);
+      const isGrazing = wander < 0.1;
+      if (!isGrazing) {
+        const stride = Math.sin(elapsed * 3.8 + g.phase) * 0.32;
+        g.rig.frontLeftLeg.rotation.x = stride;
+        g.rig.backRightLeg.rotation.x = stride;
+        g.rig.frontRightLeg.rotation.x = -stride;
+        g.rig.backLeftLeg.rotation.x = -stride;
+        g.rig.headGroup.rotation.x = 0.08 + Math.sin(elapsed * 1.6) * 0.06;
+      } else {
+        g.rig.frontLeftLeg.rotation.x = 0;
+        g.rig.frontRightLeg.rotation.x = 0;
+        g.rig.backLeftLeg.rotation.x = 0;
+        g.rig.backRightLeg.rotation.x = 0;
+        g.rig.headGroup.rotation.x = 0.52 + Math.sin(elapsed * 4.6 + g.phase) * 0.1;
+      }
+      g.rig.headGroup.rotation.y = Math.sin(elapsed * 0.9 + g.phase) * 0.22;
+      g.rig.tail.rotation.z = Math.sin(elapsed * 5.2 + g.phase) * 0.28;
     });
 
+    // Ayam Kampung (Strutting, pecking ground & occasional wing flutter)
+    this.chickens.forEach((ch) => {
+      const t = elapsed * 0.58 + ch.phase;
+      const ax = ch.baseX + Math.cos(t) * 1.05;
+      const az = ch.baseZ + Math.sin(t * 1.15) * 0.95;
+      ch.rig.root.position.set(ax, groundHeightAt(ax, az), az);
+      ch.rig.root.rotation.y = Math.atan2(-Math.sin(t), Math.cos(t) * 1.15);
+
+      const stride = Math.sin(elapsed * 6.5 + ch.phase) * 0.42;
+      ch.rig.leftLeg.rotation.x = stride;
+      ch.rig.rightLeg.rotation.x = -stride;
+
+      const peckPulse = Math.max(0, Math.sin(elapsed * 2.4 + ch.phase) - 0.55) * 2.1;
+      ch.rig.headGroup.rotation.x = peckPulse * 0.65 + Math.sin(elapsed * 6.5 + ch.phase) * 0.08;
+
+      const wingBeat = Math.max(0, Math.sin(elapsed * 1.8 + ch.phase) - 0.82) * 3.2;
+      ch.rig.leftWing.rotation.z = wingBeat * 0.45;
+      ch.rig.rightWing.rotation.z = -wingBeat * 0.45;
+    });
+
+    // Itik
     this.ducks.forEach((d) => {
       const t = elapsed * 0.65 + d.phase;
       const dx = d.baseX + Math.cos(t) * (d.inWater ? 1.25 : 0.85);
       const dz = d.baseZ + Math.sin(t * 1.2) * (d.inWater ? 1.1 : 0.75);
       const baseY = d.inWater
-        ? -0.18 + Math.sin(elapsed * 2.2 + d.phase) * 0.035
+        ? getOceanWaveHeight(dx, dz, elapsed) + 0.04
         : groundHeightAt(dx, dz);
       d.rig.root.position.set(dx, baseY, dz);
       d.rig.root.rotation.y = Math.atan2(-Math.sin(t), Math.cos(t) * 1.2);
       d.rig.root.rotation.z = d.inWater ? 0 : Math.sin(elapsed * 7.5 + d.phase) * 0.09;
       d.rig.headGroup.rotation.x = Math.max(0, Math.sin(elapsed * 1.8 + d.phase)) * 0.28;
+      const wingShift = Math.max(0, Math.sin(elapsed * 2.3 + d.phase) - 0.85) * 2.0;
+      d.rig.leftWing.rotation.z = wingShift * 0.35;
+      d.rig.rightWing.rotation.z = -wingShift * 0.35;
     });
 
     this.butterflies.forEach((b) => {
@@ -3004,15 +3564,16 @@ export class KampungWorld {
     }
 
     this.remotePlayers.forEach((rp, id) => {
-      _projVec.set(rp.curX, rp.curY + 2.35, rp.curZ).project(cam);
+      _projVec.set(rp.curX, rp.curY + 2.04, rp.curZ).project(cam);
       if (_projVec.z < -1 || _projVec.z > 1) return;
-      const sx = (_projVec.x * 0.5 + 0.5) * 100;
+      const rawX = (_projVec.x * 0.5 + 0.5) * 100;
       let sy = (-_projVec.y * 0.5 + 0.5) * 100;
-      if (sx < 6 || sx > 94 || sy < 12 || sy > 86) return;
+      if (rawX < 1 || rawX > 99 || sy < 4 || sy > 95) return;
+      const sx = THREE.MathUtils.clamp(rawX, 8, 92);
 
       for (const prev of out) {
-        if (Math.abs(sx - prev.screenX) < 15 && Math.abs(sy - prev.screenY) < 9) {
-          sy = Math.max(12, prev.screenY - 9);
+        if (Math.abs(sx - prev.screenX) < 14 && Math.abs(sy - prev.screenY) < 8) {
+          sy = Math.max(6, prev.screenY - 8);
         }
       }
 
@@ -3023,6 +3584,7 @@ export class KampungWorld {
         screenX: sx,
         screenY: sy,
         isRemotePlayer: true,
+        isHost: rp.isHost,
       });
     });
 
@@ -3095,6 +3657,7 @@ export class KampungWorld {
     window.clearTimeout(this.frameId);
 
     window.removeEventListener('resize', this.onResize);
+    window.visualViewport?.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
@@ -3106,6 +3669,8 @@ export class KampungWorld {
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);
     dom.removeEventListener('wheel', this.onWheel);
+    dom.removeEventListener('gesturestart', this.onGesturePrevent);
+    dom.removeEventListener('gesturechange', this.onGesturePrevent);
     dom.removeEventListener('webglcontextlost', this.onContextLost);
 
     this.scene.traverse((obj) => {

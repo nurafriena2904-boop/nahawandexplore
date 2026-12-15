@@ -105,12 +105,42 @@ export function loadLocalRoomState(code: string): LocalRoomRecord | null {
   }
 }
 
+export function cleanRoomCodeInput(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  // Support pasting full invite URL (e.g. https://.../?room=A7K9P) from WhatsApp/Safari
+  const match = /[?&]room=([A-Za-z0-9_-]*)/i.exec(trimmed);
+  if (match) {
+    return match[1].toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return '';
+  }
+  return trimmed.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+}
+
+export function isValidRoomCodeFormat(code: string): boolean {
+  return /^[A-Z0-9]{4,8}$/.test(code);
+}
+
+export interface JoinRoomOptions {
+  /**
+   * When true (default), valid room codes (4-8 alphanumeric chars) that return 404 from one
+   * server instance (e.g., iPhone opening Shared App URL while Guru is on Dev URL, Cloudflare,
+   * or after a server restart) automatically join via the cross-device cloud relay instead of blocking.
+   */
+  allowCrossDeviceFallback?: boolean;
+}
+
 export async function createRoomWithFallback(
   fetcher: typeof fetch = fetch,
   rng: () => number = Math.random,
 ): Promise<CreatedRoomResult> {
   try {
-    const res = await fetcher('/api/rooms', { method: 'POST' });
+    const res = await fetcher('/api/rooms', {
+      method: 'POST',
+      cache: 'no-store',
+    });
     if (res.ok && isJsonResponse(res)) {
       const data = (await res.json()) as {
         code?: unknown;
@@ -124,7 +154,7 @@ export async function createRoomWithFallback(
         data.hostSecret.trim().length > 0
       ) {
         return {
-          code: data.code.trim().toUpperCase(),
+          code: cleanRoomCodeInput(data.code),
           hostSecret: data.hostSecret,
           status: data.status === 'playing' ? 'playing' : 'lobby',
           isLocal: false,
@@ -132,7 +162,7 @@ export async function createRoomWithFallback(
       }
     }
   } catch {
-    // Fall through to local room creation (e.g., Cloudflare Workers 405/offline)
+    // Fall through to local/cloud-relay room creation (e.g., Cloudflare Workers 405/offline)
   }
 
   const localRoom = createLocalHostRoom(rng);
@@ -150,17 +180,22 @@ export async function createRoomWithFallback(
 export async function joinRoomWithFallback(
   code: string,
   fetcher: typeof fetch = fetch,
+  options: JoinRoomOptions = {},
 ): Promise<JoinRoomResult> {
-  const cleanCode = code.trim().toUpperCase();
-  if (!cleanCode) {
+  const cleanCode = cleanRoomCodeInput(code);
+  if (!isValidRoomCodeFormat(cleanCode)) {
     return {
       mode: 'not_found',
-      message: 'Sila masukkan kod bilik yang sah.',
+      message: 'Sila masukkan kod bilik yang sah (4–8 huruf atau angka).',
     };
   }
 
+  const allowCrossDeviceFallback = options.allowCrossDeviceFallback ?? true;
+
   try {
-    const res = await fetcher(`/api/rooms/${encodeURIComponent(cleanCode)}`);
+    const res = await fetcher(`/api/rooms/${encodeURIComponent(cleanCode)}`, {
+      cache: 'no-store',
+    });
     if (res.ok && isJsonResponse(res)) {
       const info = (await res.json()) as {
         code?: unknown;
@@ -170,13 +205,12 @@ export async function joinRoomWithFallback(
       if (typeof info?.code === 'string' && info.code.trim().length > 0) {
         return {
           mode: 'remote',
-          code: info.code.trim().toUpperCase(),
+          code: cleanRoomCodeInput(info.code),
           status: info.status === 'playing' ? 'playing' : 'lobby',
           audioMeta: info.audioMeta ?? {},
         };
       }
     } else if (res.status === 404 && isJsonResponse(res)) {
-      // Genuine backend 404 JSON response -> room does not exist on server
       const localExisting = loadLocalRoomState(cleanCode);
       if (localExisting) {
         return {
@@ -186,16 +220,26 @@ export async function joinRoomWithFallback(
           audioMeta: localExisting.audioMeta,
         };
       }
+      if (!allowCrossDeviceFallback) {
+        return {
+          mode: 'not_found',
+          message: 'Kod bilik tidak dijumpai. Sila semak semula dengan guru anda.',
+        };
+      }
+      // Cross-device cloud relay fallback: room may exist on another server instance (ais-dev vs ais-pre),
+      // Cloudflare fallback, or prior container memory before restart. Connect directly via MQTT relay!
       return {
-        mode: 'not_found',
-        message: 'Kod bilik tidak dijumpai. Sila semak semula dengan guru anda.',
+        mode: 'local',
+        code: cleanCode,
+        status: 'playing',
+        audioMeta: {},
       };
     }
   } catch {
-    // Network error or static hosting -> fall through to local room support
+    // Network error or static hosting -> fall through to local/cloud-relay room support
   }
 
-  // Static hosting (e.g. Cloudflare Workers 405/HTML fallback) or offline local room
+  // Static hosting (e.g. Cloudflare Workers 405/HTML fallback) or cross-device relay room
   const localRecord = loadLocalRoomState(cleanCode);
   return {
     mode: 'local',

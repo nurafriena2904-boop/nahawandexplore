@@ -13,9 +13,12 @@ import {
 } from 'lucide-react';
 import {
   GENDER_AVATAR_OPTIONS,
+  OUTFIT_OPTIONS,
   STATIONS,
   type GenderId,
+  type OutfitId,
 } from '../game/nahawandData';
+import { cleanRoomCodeInput } from '../game/roomFallback';
 
 export type IntroStep = 1 | 2 | 3 | 4;
 
@@ -23,16 +26,19 @@ interface TitleOverlayProps {
   introStep: IntroStep;
   playerName: string;
   playerGender: GenderId;
+  playerOutfit: OutfitId;
   roomCodeInput: string;
   joinedRoomCode: string | null;
+  isRoomInvite?: boolean;
   roomWaitingForHost: boolean;
   roomError: string | null;
   roomPlayerCount: number;
   onChangeIntroStep: (step: IntroStep) => void;
   onChangePlayerName: (name: string) => void;
   onSelectGender: (gender: GenderId) => void;
+  onSelectOutfit: (outfit: OutfitId) => void;
   onChangeRoomCodeInput: (code: string) => void;
-  onJoinRoom: (code: string, name: string, gender: GenderId) => Promise<boolean>;
+  onJoinRoom: (code: string, name: string, gender: GenderId, outfit: OutfitId) => Promise<boolean>;
   onMarkReadyAndPlay: () => void;
   onOpenNota: () => void;
   onOpenTeacherAudio: () => void;
@@ -43,14 +49,17 @@ export function TitleOverlay({
   introStep,
   playerName,
   playerGender,
+  playerOutfit,
   roomCodeInput,
   joinedRoomCode,
+  isRoomInvite = false,
   roomWaitingForHost,
   roomError,
   roomPlayerCount,
   onChangeIntroStep,
   onChangePlayerName,
   onSelectGender,
+  onSelectOutfit,
   onChangeRoomCodeInput,
   onJoinRoom,
   onMarkReadyAndPlay,
@@ -72,7 +81,7 @@ export function TitleOverlay({
     const codeTrimmed = roomCodeInput.trim().toUpperCase();
     if (codeTrimmed && codeTrimmed !== joinedRoomCode) {
       setJoining(true);
-      const ok = await onJoinRoom(codeTrimmed, trimmed, playerGender);
+      const ok = await onJoinRoom(codeTrimmed, trimmed, playerGender, playerOutfit);
       setJoining(false);
       if (!ok) return;
     }
@@ -133,20 +142,20 @@ export function TitleOverlay({
         </div>
       )}
 
-      {/* PAPARAN 2: Tulis Nama & Pilih Jantina (+ Kod Bilik Pilihan) */}
+      {/* PAPARAN 2: Tulis Nama, Pilih Jantina & Pilih Pakaian (+ Kod Bilik Pilihan) */}
       {introStep === 2 && (
-        <div className="relative z-10 px-4 sm:px-8 my-auto w-full max-w-xl mx-auto pointer-events-auto">
+        <div className="relative z-10 px-3 sm:px-8 my-auto w-full max-w-2xl mx-auto pointer-events-auto pb-[env(safe-area-inset-bottom)]">
           <div
-            className="rounded-xl border border-amber-400/45 p-5 sm:p-7 shadow-2xl space-y-5"
-            style={{ backgroundColor: '#16281d' }}
+            className="rounded-xl border border-amber-400/45 p-4 sm:p-6 shadow-2xl space-y-4 max-h-[86dvh] overflow-y-auto overscroll-contain kampung-scroll"
+            style={{ backgroundColor: '#16281d', WebkitOverflowScrolling: 'touch' }}
           >
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-xs font-semibold uppercase tracking-wider text-amber-300">
                   Langkah 1 daripada 3 · Profil Pemain
                 </div>
-                <h2 className="font-display text-2xl font-bold text-amber-50 mt-0.5">
-                  Tulis Nama &amp; Pilih Jantina
+                <h2 className="font-display text-xl sm:text-2xl font-bold text-amber-50 mt-0.5">
+                  Nama, Jantina &amp; Pakaian Watak
                 </h2>
               </div>
               <button
@@ -172,13 +181,15 @@ export function TitleOverlay({
                 data-testid="player-name-input"
                 type="text"
                 maxLength={28}
+                autoComplete="name"
+                enterKeyHint="next"
                 value={playerName}
                 onChange={(e) => {
                   onChangePlayerName(e.target.value);
                   if (nameError) setNameError(null);
                 }}
                 placeholder="Tulis nama anda di sini..."
-                className="w-full rounded-lg border border-emerald-600/80 bg-emerald-950/90 px-4 py-3 text-sm sm:text-base text-amber-50 placeholder:text-emerald-200/45 focus:outline-none focus:border-amber-400"
+                className="w-full rounded-lg border border-emerald-600/80 bg-emerald-950/90 px-4 py-2.5 text-base text-amber-50 placeholder:text-emerald-200/45 focus:outline-none focus:border-amber-400"
               />
               {nameError && (
                 <p className="text-xs text-rose-300 mt-1.5 font-medium">{nameError}</p>
@@ -187,10 +198,10 @@ export function TitleOverlay({
 
             {/* Gender Picker */}
             <div>
-              <div className="text-xs font-bold uppercase tracking-wider text-amber-200 mb-2">
+              <div className="text-xs font-bold uppercase tracking-wider text-amber-200 mb-1.5">
                 Jantina Watak
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {GENDER_AVATAR_OPTIONS.map((opt) => {
                   const selected = playerGender === opt.id;
                   return (
@@ -200,22 +211,63 @@ export function TitleOverlay({
                       data-testid={`gender-btn-${opt.id}`}
                       aria-pressed={selected}
                       onClick={() => onSelectGender(opt.id)}
-                      className={`text-left rounded-lg px-3.5 py-3 border transition-colors cursor-pointer flex items-start gap-3 ${
+                      className={`text-left rounded-lg px-3 py-2.5 border transition-colors cursor-pointer flex items-start gap-2.5 ${
                         selected
                           ? 'border-amber-400 bg-emerald-900/95 shadow-md'
                           : 'border-emerald-700/75 bg-emerald-950/75 hover:border-amber-400/50'
                       }`}
                     >
                       <span
-                        className="w-9 h-9 rounded-md border border-amber-300/45 flex items-center justify-center shrink-0"
+                        className="w-8 h-8 rounded-md border border-amber-300/45 flex items-center justify-center shrink-0"
                         style={{ backgroundColor: opt.primaryColor }}
                         aria-hidden="true"
                       >
-                        <User className="w-5 h-5" style={{ color: opt.accentColor }} />
+                        <User className="w-4 h-4" style={{ color: opt.accentColor }} />
                       </span>
                       <div className="min-w-0">
                         <div className="text-sm font-bold text-amber-50">{opt.label}</div>
                         <p className="text-[11px] text-emerald-100/80 leading-snug mt-0.5">
+                          {opt.description}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Outfit Picker (Pilih Pakaian) */}
+            <div>
+              <div className="text-xs font-bold uppercase tracking-wider text-amber-200 mb-1.5">
+                Pilih Pakaian
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {OUTFIT_OPTIONS.map((opt) => {
+                  const selected = playerOutfit === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`outfit-btn-${opt.id}`}
+                      aria-pressed={selected}
+                      onClick={() => onSelectOutfit(opt.id)}
+                      className={`text-left rounded-lg px-2.5 py-2 border transition-colors cursor-pointer flex items-center gap-2.5 ${
+                        selected
+                          ? 'border-amber-400 bg-emerald-900/95 shadow-md'
+                          : 'border-emerald-700/75 bg-emerald-950/75 hover:border-amber-400/50'
+                      }`}
+                    >
+                      <div
+                        className="w-7 h-9 rounded border border-amber-200/45 overflow-hidden shrink-0 flex flex-col"
+                        aria-hidden="true"
+                      >
+                        <span className="h-4.5 w-full block" style={{ backgroundColor: opt.topHex }} />
+                        <span className="h-1.5 w-full block" style={{ backgroundColor: opt.accentHex }} />
+                        <span className="h-3 w-full block" style={{ backgroundColor: opt.bottomHex }} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-amber-50 truncate">{opt.label}</div>
+                        <p className="text-[10px] text-emerald-100/75 leading-tight line-clamp-2 mt-0.5">
                           {opt.description}
                         </p>
                       </div>
@@ -238,11 +290,15 @@ export function TitleOverlay({
                 id="room-code-input"
                 data-testid="room-code-input"
                 type="text"
-                maxLength={8}
+                maxLength={64}
+                autoCapitalize="characters"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="go"
                 value={roomCodeInput}
-                onChange={(e) => onChangeRoomCodeInput(e.target.value.toUpperCase())}
+                onChange={(e) => onChangeRoomCodeInput(cleanRoomCodeInput(e.target.value))}
                 placeholder="Contoh: A7K9P"
-                className="w-full rounded-md border border-emerald-700 bg-emerald-950 px-3 py-2 text-sm font-mono-num tracking-widest uppercase text-amber-100 placeholder:text-emerald-200/40 focus:outline-none focus:border-amber-400"
+                className="w-full rounded-md border border-emerald-700 bg-emerald-950 px-3 py-2 text-base font-mono-num tracking-widest uppercase text-amber-100 placeholder:text-emerald-200/40 focus:outline-none focus:border-amber-400"
               />
               {roomError && (
                 <p className="text-xs text-rose-300 font-medium">{roomError}</p>
@@ -251,15 +307,17 @@ export function TitleOverlay({
 
             <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="open-host-lobby-btn"
-                  onClick={onOpenHostLobby}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-950/90 hover:bg-emerald-900 border border-amber-400/45 text-amber-200 font-semibold text-xs transition-colors cursor-pointer"
-                >
-                  <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Hos Guru</span>
-                </button>
+                {!joinedRoomCode && !isRoomInvite && (
+                  <button
+                    type="button"
+                    data-testid="open-host-lobby-btn"
+                    onClick={onOpenHostLobby}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-950/90 hover:bg-emerald-900 border border-amber-400/45 text-amber-200 font-semibold text-xs transition-colors cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Hos Guru</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onOpenNota}
@@ -268,14 +326,16 @@ export function TitleOverlay({
                   <BookOpen className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
                   <span>Nota</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={onOpenTeacherAudio}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-950/85 hover:bg-emerald-900 border border-emerald-600/60 text-emerald-100 font-semibold text-xs transition-colors cursor-pointer"
-                >
-                  <Music2 className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
-                  <span>Audio Guru</span>
-                </button>
+                {!joinedRoomCode && !isRoomInvite && (
+                  <button
+                    type="button"
+                    onClick={onOpenTeacherAudio}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-950/85 hover:bg-emerald-900 border border-emerald-600/60 text-emerald-100 font-semibold text-xs transition-colors cursor-pointer"
+                  >
+                    <Music2 className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+                    <span>Audio Guru</span>
+                  </button>
+                )}
               </div>
 
               <button
@@ -295,10 +355,10 @@ export function TitleOverlay({
 
       {/* PAPARAN 3: Arahan Explorace */}
       {introStep === 3 && (
-        <div className="relative z-10 px-4 sm:px-8 my-auto w-full max-w-xl mx-auto pointer-events-auto">
+        <div className="relative z-10 px-3 sm:px-8 my-auto w-full max-w-xl mx-auto pointer-events-auto pb-[env(safe-area-inset-bottom)]">
           <div
-            className="rounded-xl border border-amber-400/45 p-6 sm:p-7 shadow-2xl space-y-5"
-            style={{ backgroundColor: '#16281d' }}
+            className="rounded-xl border border-amber-400/45 p-5 sm:p-7 shadow-2xl space-y-5 max-h-[86dvh] overflow-y-auto overscroll-contain kampung-scroll"
+            style={{ backgroundColor: '#16281d', WebkitOverflowScrolling: 'touch' }}
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-amber-300">
@@ -358,10 +418,10 @@ export function TitleOverlay({
 
       {/* PAPARAN 4: Peta Explorace + "Are You Ready?" + "Yes!" */}
       {introStep === 4 && (
-        <div className="relative z-10 px-4 sm:px-8 my-auto w-full max-w-2xl mx-auto pointer-events-auto">
+        <div className="relative z-10 px-3 sm:px-8 my-auto w-full max-w-2xl mx-auto pointer-events-auto pb-[env(safe-area-inset-bottom)]">
           <div
-            className="rounded-xl border border-amber-400/50 p-5 sm:p-7 shadow-2xl space-y-4"
-            style={{ backgroundColor: '#16281d' }}
+            className="rounded-xl border border-amber-400/50 p-4 sm:p-7 shadow-2xl space-y-4 max-h-[86dvh] overflow-y-auto overscroll-contain kampung-scroll"
+            style={{ backgroundColor: '#16281d', WebkitOverflowScrolling: 'touch' }}
           >
             <div className="flex items-center justify-between gap-2">
               <div>

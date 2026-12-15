@@ -1,5 +1,11 @@
 export type StationId = 'surau' | 'rumah_imam' | 'warung' | 'jeti';
 export type GenderId = 'lelaki' | 'perempuan';
+export type OutfitId =
+  | 'melayu_tradisi'
+  | 'sut_nilam'
+  | 'marjan_klasik'
+  | 'kembara_alam'
+  | 'sukan_cergas';
 
 export type TeacherAudioSlotId =
   | 'cp3_audio_1'
@@ -24,22 +30,121 @@ export interface GenderAvatarOption {
   accentColor: string;
 }
 
+export interface OutfitOption {
+  id: OutfitId;
+  label: string;
+  description: string;
+  topColor: number;
+  bottomColor: number;
+  accentColor: number;
+  headwearColor: number;
+  topHex: string;
+  bottomHex: string;
+  accentHex: string;
+  headwearStyle: 'tradisi' | 'kopiah' | 'sporty';
+  hasSampin: boolean;
+  hasBackpack: boolean;
+}
+
 export const GENDER_AVATAR_OPTIONS: GenderAvatarOption[] = [
   {
     id: 'lelaki',
     label: 'Lelaki',
-    description: 'Berbaju Melayu hijau zamrud dengan songkok dan sampin emas.',
+    description: 'Potongan maskulin dengan pilihan baju Melayu, kurta, atau kasual.',
     primaryColor: '#166534',
     accentColor: '#d4a34a',
   },
   {
     id: 'perempuan',
     label: 'Perempuan',
-    description: 'Berbaju kurung nilam dengan tudung labuh krim dan kerongsang emas.',
+    description: 'Potongan anggun dengan pilihan baju kurung, jubah moden, atau sukan.',
     primaryColor: '#0f766e',
     accentColor: '#f59e0b',
   },
 ];
+
+export const OUTFIT_OPTIONS: OutfitOption[] = [
+  {
+    id: 'melayu_tradisi',
+    label: 'Busana Zamrud',
+    description: 'Baju Melayu / Kurung hijau zamrud & kain songket emas.',
+    topColor: 0x166534,
+    bottomColor: 0x1e293b,
+    accentColor: 0xd4a34a,
+    headwearColor: 0xfef3c7,
+    topHex: '#166534',
+    bottomHex: '#1e293b',
+    accentHex: '#d4a34a',
+    headwearStyle: 'tradisi',
+    hasSampin: true,
+    hasBackpack: false,
+  },
+  {
+    id: 'sut_nilam',
+    label: 'Diraja Nilam',
+    description: 'Baju biru nilam dengan sampin / kain perak keemasan.',
+    topColor: 0x1d4ed8,
+    bottomColor: 0x0f172a,
+    accentColor: 0x93c5fd,
+    headwearColor: 0xf8fafc,
+    topHex: '#1d4ed8',
+    bottomHex: '#0f172a',
+    accentHex: '#93c5fd',
+    headwearStyle: 'tradisi',
+    hasSampin: true,
+    hasBackpack: false,
+  },
+  {
+    id: 'marjan_klasik',
+    label: 'Kurta Marjan',
+    description: 'Jubah & kurta merah marjan klasik bersama kopiah / selendang krim.',
+    topColor: 0x881337,
+    bottomColor: 0x292524,
+    accentColor: 0xfbbf24,
+    headwearColor: 0xfde68a,
+    topHex: '#881337',
+    bottomHex: '#292524',
+    accentHex: '#fbbf24',
+    headwearStyle: 'kopiah',
+    hasSampin: false,
+    hasBackpack: false,
+  },
+  {
+    id: 'kembara_alam',
+    label: 'Peneroka Alam',
+    description: 'Jaket pengembara zaitun, seluar khaki & beg galas kembara.',
+    topColor: 0x3f6212,
+    bottomColor: 0x57534e,
+    accentColor: 0xeab308,
+    headwearColor: 0x1e3a8a,
+    topHex: '#3f6212',
+    bottomHex: '#57534e',
+    accentHex: '#eab308',
+    headwearStyle: 'sporty',
+    hasSampin: false,
+    hasBackpack: true,
+  },
+  {
+    id: 'sukan_cergas',
+    label: 'Aktif Explorace',
+    description: 'Jersi sukan moden ambar & arang untuk pergerakan tangkas.',
+    topColor: 0xd97706,
+    bottomColor: 0x18181b,
+    accentColor: 0xfef08a,
+    headwearColor: 0x334155,
+    topHex: '#d97706',
+    bottomHex: '#18181b',
+    accentHex: '#fef08a',
+    headwearStyle: 'sporty',
+    hasSampin: false,
+    hasBackpack: false,
+  },
+];
+
+export function getOutfitOption(id?: string): OutfitOption {
+  return OUTFIT_OPTIONS.find((o) => o.id === id) ?? OUTFIT_OPTIONS[0];
+}
+
 
 export interface CollectibleItem {
   id: 'belon' | 'payung' | 'buku' | 'botol';

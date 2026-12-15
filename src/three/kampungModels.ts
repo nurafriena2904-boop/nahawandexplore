@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type { ProceduralTextureSet } from './proceduralTextures';
-import type { CollectibleItem, GenderId } from '../game/nahawandData';
+import type { CollectibleItem, GenderId, OutfitId } from '../game/nahawandData';
+import { buildSculptedHuman } from './humanCharacterBuilder';
 
 export interface PlayerRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
+  headGroup: THREE.Group;
   leftArm: THREE.Object3D;
   rightArm: THREE.Object3D;
   leftLeg: THREE.Object3D;
@@ -29,170 +31,29 @@ function makeContactShadow(tex: THREE.Texture, radius: number): THREE.Mesh {
 export function createPlayerCharacter(
   textures: ProceduralTextureSet,
   gender: GenderId = 'lelaki',
+  outfitId: OutfitId = 'melayu_tradisi',
 ): PlayerRig {
-  const root = new THREE.Group();
-  const bodyGroup = new THREE.Group();
-  root.add(bodyGroup);
-
-  const isAisyah = gender === 'perempuan';
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xd99b6c, roughness: 0.68, metalness: 0.02 });
-  const bajuMat = new THREE.MeshPhysicalMaterial({
-    color: isAisyah ? 0x0f766e : 0x166534,
-    roughness: 0.62,
-    metalness: 0.04,
-    sheen: 0.55,
-    sheenRoughness: 0.55,
-    sheenColor: new THREE.Color(isAisyah ? 0x5eead4 : 0x86efac),
+  const parts = buildSculptedHuman({
+    gender,
+    outfitId,
+    faceDirection: 'negZ',
   });
-  const sampinMat = new THREE.MeshPhysicalMaterial({
-    color: isAisyah ? 0xf59e0b : 0xd4a34a,
-    roughness: 0.36,
-    metalness: 0.32,
-    sheen: 0.65,
-    sheenColor: new THREE.Color(0xfef08a),
-  });
-  const trouserMat = new THREE.MeshStandardMaterial({
-    color: isAisyah ? 0x115e59 : 0x1e293b,
-    roughness: 0.74,
-    metalness: 0.04,
-  });
-  const songkokMat = new THREE.MeshPhysicalMaterial({
-    color: 0x111827,
-    roughness: 0.72,
-    metalness: 0.04,
-    sheen: 0.45,
-    sheenColor: new THREE.Color(0x475569),
-  });
-  const tudungMat = new THREE.MeshPhysicalMaterial({
-    color: 0xfef3c7,
-    roughness: 0.64,
-    metalness: 0.02,
-    sheen: 0.6,
-    sheenColor: new THREE.Color(0xffffff),
-  });
-  const satchelMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.65, metalness: 0.1 });
-
-  // Torso (Baju Melayu or Baju Kurung)
-  const torso = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.28, isAisyah ? 0.34 : 0.31, 0.7, 14),
-    bajuMat,
-  );
-  torso.position.y = 1.08;
-  torso.scale.set(1.12, 1, 0.72);
-  torso.castShadow = true;
-  bodyGroup.add(torso);
-
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.04, 8, 16), sampinMat);
-  collar.rotation.x = Math.PI / 2;
-  collar.position.y = 1.41;
-  bodyGroup.add(collar);
-
-  // Sampin or Baju Kurung lower skirt wrap
-  const sampin = new THREE.Mesh(
-    new THREE.CylinderGeometry(isAisyah ? 0.33 : 0.32, isAisyah ? 0.4 : 0.35, isAisyah ? 0.56 : 0.34, 14),
-    isAisyah ? trouserMat : sampinMat,
-  );
-  sampin.position.y = isAisyah ? 0.62 : 0.76;
-  sampin.scale.set(1.05, 1, 0.78);
-  sampin.castShadow = true;
-  bodyGroup.add(sampin);
-
-  // Explorer satchel on back
-  const satchel = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.44, 0.2), satchelMat);
-  satchel.position.set(0, 1.08, 0.24);
-  satchel.castShadow = true;
-  bodyGroup.add(satchel);
-
-  // Head
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 14), skinMat);
-  head.position.y = 1.66;
-  head.castShadow = true;
-  bodyGroup.add(head);
-
-  if (isAisyah) {
-    // Tudung hood + drape + gold brooch
-    const hijabTop = new THREE.Mesh(
-      new THREE.SphereGeometry(0.265, 16, 14, 0, Math.PI * 2, 0, Math.PI * 0.72),
-      tudungMat,
-    );
-    hijabTop.position.y = 1.67;
-    hijabTop.castShadow = true;
-    bodyGroup.add(hijabTop);
-
-    const hijabDrape = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.52, 14), tudungMat);
-    hijabDrape.position.y = 1.42;
-    hijabDrape.scale.set(1, 1, 0.76);
-    hijabDrape.castShadow = true;
-    bodyGroup.add(hijabDrape);
-
-    const brooch = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.055, 0),
-      new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.22, metalness: 0.88 }),
-    );
-    brooch.position.set(0, 1.42, -0.25);
-    bodyGroup.add(brooch);
-  } else {
-    // Songkok + subtle gold pin accent
-    const songkok = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.23, 0.22, 16), songkokMat);
-    songkok.position.y = 1.88;
-    songkok.castShadow = true;
-    bodyGroup.add(songkok);
-
-    const pin = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.045, 0),
-      new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.25, metalness: 0.85 }),
-    );
-    pin.position.set(0, 1.9, -0.23);
-    bodyGroup.add(pin);
-  }
-
-  // Articulated Arms
-  const armGeo = new THREE.CapsuleGeometry(0.08, 0.38, 6, 10);
-  armGeo.translate(0, -0.22, 0);
-  const leftArm = new THREE.Mesh(armGeo, bajuMat);
-  leftArm.position.set(-0.39, 1.35, 0);
-  leftArm.castShadow = true;
-  bodyGroup.add(leftArm);
-
-  const rightArm = new THREE.Mesh(armGeo, bajuMat);
-  rightArm.position.set(0.39, 1.35, 0);
-  rightArm.castShadow = true;
-  bodyGroup.add(rightArm);
-
-  // Articulated Legs + Shoes
-  const legGeo = new THREE.CylinderGeometry(0.105, 0.085, 0.54, 10);
-  legGeo.translate(0, -0.27, 0);
-  const leftLeg = new THREE.Group();
-  leftLeg.position.set(-0.15, 0.58, 0);
-  const leftLegMesh = new THREE.Mesh(legGeo, trouserMat);
-  leftLegMesh.castShadow = true;
-  const leftShoe = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.1, 0.26), songkokMat);
-  leftShoe.position.set(0, -0.53, -0.04);
-  leftLeg.add(leftLegMesh, leftShoe);
-  bodyGroup.add(leftLeg);
-
-  const rightLeg = new THREE.Group();
-  rightLeg.position.set(0.15, 0.58, 0);
-  const rightLegMesh = new THREE.Mesh(legGeo, trouserMat);
-  rightLegMesh.castShadow = true;
-  const rightShoe = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.1, 0.26), songkokMat);
-  rightShoe.position.set(0, -0.53, -0.04);
-  rightLeg.add(rightLegMesh, rightShoe);
-  bodyGroup.add(rightLeg);
 
   const shadowDisc = makeContactShadow(textures.contactShadow, 0.72);
-  root.add(shadowDisc);
+  parts.root.add(shadowDisc);
 
   return {
-    root,
-    bodyGroup,
-    leftArm,
-    rightArm,
-    leftLeg,
-    rightLeg,
+    root: parts.root,
+    bodyGroup: parts.bodyGroup,
+    headGroup: parts.headGroup,
+    leftArm: parts.leftArm,
+    rightArm: parts.rightArm,
+    leftLeg: parts.leftLeg,
+    rightLeg: parts.rightLeg,
     shadowDisc,
   };
 }
+
 
 // Stesen 1: Surau Kampung (9-part Nusantara timber surau)
 export function createSurauKampung(textures: ProceduralTextureSet): THREE.Group {
@@ -952,45 +813,216 @@ export function createCoastalJetty(textures: ProceduralTextureSet): THREE.Group 
 export function createSampanBoat(textures: ProceduralTextureSet): THREE.Group {
   const group = new THREE.Group();
   const hullMat = new THREE.MeshPhysicalMaterial({
-    color: 0xd97706,
+    color: 0xc26e27,
+    map: textures.woodAlbedo,
+    bumpMap: textures.woodBump,
+    bumpScale: 0.04,
+    roughness: 0.48,
+    metalness: 0.04,
+    clearcoat: 0.48,
+    clearcoatRoughness: 0.28,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: 0x0f766e,
+    roughness: 0.44,
+    metalness: 0.06,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.42 });
+  const darkWoodMat = new THREE.MeshStandardMaterial({
+    color: 0x5c2d11,
     map: textures.woodAlbedo,
     bumpMap: textures.woodBump,
     bumpScale: 0.03,
-    roughness: 0.45,
-    metalness: 0.06,
-    clearcoat: 0.55,
-    clearcoatRoughness: 0.25,
+    roughness: 0.72,
   });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.45 });
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.74 });
 
-  // Tapered boat hull
-  const hull = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.55, 1.25), hullMat);
-  hull.position.y = 0.12;
+  // Sculpted double-ended Nusantara sampan outer hull (+X = bow, -X = stern)
+  const hullShape = new THREE.Shape();
+  hullShape.moveTo(2.45, 0);
+  hullShape.quadraticCurveTo(1.55, 0.72, 0.0, 0.78);
+  hullShape.quadraticCurveTo(-1.45, 0.72, -2.25, 0.08);
+  hullShape.lineTo(-2.25, -0.08);
+  hullShape.quadraticCurveTo(-1.45, -0.72, 0.0, -0.78);
+  hullShape.quadraticCurveTo(1.55, -0.72, 2.45, 0);
+
+  const hullGeo = new THREE.ExtrudeGeometry(hullShape, {
+    depth: 0.56,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.06,
+    bevelSegments: 2,
+    curveSegments: 14,
+  });
+  hullGeo.rotateX(-Math.PI / 2);
+  const hull = new THREE.Mesh(hullGeo, hullMat);
+  hull.position.y = -0.1;
+  hull.castShadow = true;
+  hull.receiveShadow = true;
   group.add(hull);
 
-  const bow = new THREE.Mesh(new THREE.ConeGeometry(0.65, 1.2, 4), trimMat);
-  bow.rotation.z = -Math.PI / 2;
-  bow.rotation.x = Math.PI / 4;
-  bow.position.set(2.2, 0.16, 0);
-  group.add(bow);
+  // Recessed dark timber deck floorboards inside cockpit
+  const floorShape = new THREE.Shape();
+  floorShape.moveTo(1.9, 0);
+  floorShape.quadraticCurveTo(1.2, 0.52, 0.0, 0.56);
+  floorShape.quadraticCurveTo(-1.15, 0.52, -1.78, 0);
+  floorShape.quadraticCurveTo(-1.15, -0.52, 0.0, -0.56);
+  floorShape.quadraticCurveTo(1.2, -0.52, 1.9, 0);
+  const floorGeo = new THREE.ExtrudeGeometry(floorShape, {
+    depth: 0.06,
+    bevelEnabled: false,
+    curveSegments: 12,
+  });
+  floorGeo.rotateX(-Math.PI / 2);
+  const floor = new THREE.Mesh(floorGeo, darkWoodMat);
+  floor.position.y = 0.45;
+  floor.receiveShadow = true;
+  group.add(floor);
 
-  const stern = new THREE.Mesh(new THREE.ConeGeometry(0.62, 0.95, 4), trimMat);
-  stern.rotation.z = Math.PI / 2;
-  stern.rotation.x = Math.PI / 4;
-  stern.position.set(-2.05, 0.16, 0);
-  group.add(stern);
+  // Gunwale sheer stripe along left/right & upright bow stempost
+  const gunwaleGeo = new THREE.BoxGeometry(2.7, 0.1, 0.1);
+  [-0.74, 0.74].forEach((gz) => {
+    const rail = new THREE.Mesh(gunwaleGeo, trimMat);
+    rail.position.set(0.05, 0.52, gz);
+    group.add(rail);
+  });
 
-  [-0.7, 0.5].forEach((sx) => {
-    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.08, 1.1), woodMat);
-    bench.position.set(sx, 0.36, 0);
+  const bowPost = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.65, 0.14), accentMat);
+  bowPost.position.set(2.38, 0.42, 0);
+  bowPost.rotation.z = -0.35;
+  group.add(bowPost);
+
+  const sternPost = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.5, 0.14), trimMat);
+  sternPost.position.set(-2.15, 0.38, 0);
+  sternPost.rotation.z = 0.25;
+  group.add(sternPost);
+
+  // Wooden thwart benches (front, mid, aft)
+  [-0.95, 0.08, 1.1].forEach((sx, idx) => {
+    const w = idx === 1 ? 1.38 : 1.06;
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.08, w), darkWoodMat);
+    bench.position.set(sx, 0.52, 0);
+    bench.castShadow = true;
     group.add(bench);
   });
 
-  const paddle = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.06, 0.14), woodMat);
-  paddle.position.set(0.1, 0.44, 0.28);
-  paddle.rotation.y = 0.25;
-  group.add(paddle);
+  // Twin traditional wooden paddles
+  [-0.48, 0.48].forEach((pz, idx) => {
+    const paddleGroup = new THREE.Group();
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.65, 8), darkWoodMat);
+    shaft.rotation.z = Math.PI / 2;
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.03, 0.15), accentMat);
+    blade.position.x = -0.82;
+    paddleGroup.add(shaft, blade);
+    paddleGroup.position.set(-0.05, 0.59, pz);
+    paddleGroup.rotation.y = idx === 0 ? -0.18 : 0.18;
+    group.add(paddleGroup);
+  });
+
+  return group;
+}
+
+export function createBotNelayan(textures: ProceduralTextureSet): THREE.Group {
+  const group = new THREE.Group();
+  const fiberglassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xf1f5f9,
+    roughness: 0.28,
+    metalness: 0.08,
+    clearcoat: 0.72,
+    clearcoatRoughness: 0.18,
+  });
+  const tealHullMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0e7490,
+    roughness: 0.34,
+    metalness: 0.1,
+    clearcoat: 0.55,
+  });
+  const woodMat = new THREE.MeshStandardMaterial({
+    color: 0xb47b47,
+    map: textures.woodAlbedo,
+    bumpMap: textures.woodBump,
+    bumpScale: 0.03,
+    roughness: 0.72,
+  });
+  const darkMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.35,
+    metalness: 0.65,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    roughness: 0.28,
+    metalness: 0.8,
+  });
+
+  // Lower keel/chine hull (+X = bow, -X = transom stern)
+  const hullShape = new THREE.Shape();
+  hullShape.moveTo(2.85, 0);
+  hullShape.quadraticCurveTo(1.9, 0.92, 0.35, 1.02);
+  hullShape.lineTo(-2.35, 0.94);
+  hullShape.lineTo(-2.35, -0.94);
+  hullShape.lineTo(0.35, -1.02);
+  hullShape.quadraticCurveTo(1.9, -0.92, 2.85, 0);
+
+  const lowerGeo = new THREE.ExtrudeGeometry(hullShape, {
+    depth: 0.42,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.06,
+    bevelSegments: 2,
+    curveSegments: 14,
+  });
+  lowerGeo.rotateX(-Math.PI / 2);
+  const lowerHull = new THREE.Mesh(lowerGeo, tealHullMat);
+  lowerHull.position.y = -0.14;
+  lowerHull.castShadow = true;
+  lowerHull.receiveShadow = true;
+  group.add(lowerHull);
+
+  // Upper white gunwale rim
+  const upperHull = new THREE.Mesh(lowerGeo, fiberglassMat);
+  upperHull.position.y = 0.26;
+  upperHull.scale.set(1.01, 0.58, 1.02);
+  upperHull.castShadow = true;
+  group.add(upperHull);
+
+  // Teak deck floorboards
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.08, 1.56), woodMat);
+  deck.position.set(-0.2, 0.52, 0);
+  deck.receiveShadow = true;
+  group.add(deck);
+
+  // Helm bench & steering console
+  const helmSeat = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.38, 1.3), woodMat);
+  helmSeat.position.set(-0.35, 0.7, 0);
+  const helmConsole = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.62, 0.52), fiberglassMat);
+  helmConsole.position.set(0.45, 0.84, 0);
+  const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.025, 8, 16), darkMetalMat);
+  wheel.rotation.y = Math.PI / 2;
+  wheel.rotation.z = -0.35;
+  wheel.position.set(0.24, 1.06, 0);
+  group.add(helmSeat, helmConsole, wheel);
+
+  // Bow deck & warm front marine lantern
+  const bowDeck = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.92, 0.14, 10, 1, false, -Math.PI / 2, Math.PI), fiberglassMat);
+  bowDeck.rotation.z = Math.PI / 2;
+  bowDeck.position.set(1.95, 0.58, 0);
+  const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.45, 8), darkMetalMat);
+  lampPost.position.set(2.35, 0.78, 0);
+  const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), brassMat);
+  lamp.position.set(2.35, 1.02, 0);
+  group.add(bowDeck, lampPost, lamp);
+
+  // Outboard engine at transom stern
+  const motorMount = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.44, 0.36), darkMetalMat);
+  motorMount.position.set(-2.45, 0.68, 0);
+  const motorCowling = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.36, 0.38), tealHullMat);
+  motorCowling.position.set(-2.54, 0.96, 0);
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.04, 0.72, 8), darkMetalMat);
+  shaft.position.set(-2.55, 0.32, 0);
+  const prop = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.24, 0.08), brassMat);
+  prop.position.set(-2.66, 0.02, 0);
+  prop.name = 'boatPropeller';
+  group.add(motorMount, motorCowling, shaft, prop);
 
   return group;
 }
@@ -1191,8 +1223,8 @@ export interface VillagerRig {
   headGroup: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
-  leftFoot: THREE.Object3D;
-  rightFoot: THREE.Object3D;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
   greetRing: THREE.Mesh;
 }
 
@@ -1205,139 +1237,24 @@ export function createVillagerCharacter(
     accessory?: 'kitab' | 'bakul' | 'dayung' | 'tasbih' | 'none';
   },
 ): VillagerRig {
-  const root = new THREE.Group();
-  const bodyGroup = new THREE.Group();
-  root.add(bodyGroup);
-
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xd49566, roughness: 0.72 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: config.shirtColor, roughness: 0.64 });
-  const sarongMat = new THREE.MeshStandardMaterial({ color: config.sarongColor, roughness: 0.74 });
-  const hatMat = new THREE.MeshStandardMaterial({ color: 0xd9b372, roughness: 0.85 });
-  const kopiahMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
-  const tudungMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.72 });
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35 });
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.75 });
-  const goldMat = new THREE.MeshStandardMaterial({
-    color: 0xfbbf24,
-    roughness: 0.25,
-    metalness: 0.85,
+  const isFemale = config.headwear === 'tudung';
+  const parts = buildSculptedHuman({
+    gender: isFemale ? 'perempuan' : 'lelaki',
+    faceDirection: 'posZ',
+    customColors: {
+      topColor: config.shirtColor,
+      bottomColor: config.sarongColor,
+      accentColor: 0xd4a34a,
+      headwear: config.headwear,
+      accessory: config.accessory,
+    },
   });
 
-  // Feet peeking below sarong for walking step motion
-  const footGeo = new THREE.BoxGeometry(0.11, 0.08, 0.18);
-  const leftFoot = new THREE.Mesh(footGeo, kopiahMat);
-  leftFoot.position.set(-0.11, 0.04, 0.03);
-  const rightFoot = new THREE.Mesh(footGeo, kopiahMat);
-  rightFoot.position.set(0.11, 0.04, 0.03);
-  bodyGroup.add(leftFoot, rightFoot);
-
-  // Lower body / Kain Sarong with waist trim
-  const sarong = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.32, 0.82, 12), sarongMat);
-  sarong.position.y = 0.48;
-  sarong.castShadow = true;
-  bodyGroup.add(sarong);
-
-  // Torso
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.28, 0.62, 12), shirtMat);
-  torso.position.y = 1.15;
-  torso.scale.set(1.08, 1, 0.74);
-  torso.castShadow = true;
-  bodyGroup.add(torso);
-
-  // Articulated Left & Right Arms (Group pivots at shoulder)
-  const armGeo = new THREE.CapsuleGeometry(0.072, 0.32, 6, 8);
-  armGeo.translate(0, -0.17, 0);
-  const handGeo = new THREE.SphereGeometry(0.068, 8, 8);
-
-  const leftArm = new THREE.Group();
-  leftArm.position.set(-0.34, 1.38, 0);
-  const leftSleeve = new THREE.Mesh(armGeo, shirtMat);
-  const leftHand = new THREE.Mesh(handGeo, skinMat);
-  leftHand.position.set(0, -0.37, 0);
-  leftArm.add(leftSleeve, leftHand);
-
-  const rightArm = new THREE.Group();
-  rightArm.position.set(0.34, 1.38, 0);
-  const rightSleeve = new THREE.Mesh(armGeo, shirtMat);
-  const rightHand = new THREE.Mesh(handGeo, skinMat);
-  rightHand.position.set(0, -0.37, 0);
-  rightArm.add(rightSleeve, rightHand);
-
-  // Role-specific handheld accessory on left or right hand
-  if (config.accessory === 'kitab') {
-    const book = new THREE.Mesh(
-      new THREE.BoxGeometry(0.14, 0.24, 0.18),
-      new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.45 }),
-    );
-    book.position.set(0.05, -0.36, 0.08);
-    leftArm.add(book);
-  } else if (config.accessory === 'bakul') {
-    const basket = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.16, 0.12, 0.16, 10),
-      hatMat,
-    );
-    basket.position.set(0.04, -0.4, 0.08);
-    leftArm.add(basket);
-  } else if (config.accessory === 'dayung') {
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.35, 8), woodMat);
-    pole.position.set(0.05, -0.1, 0.12);
-    pole.rotation.x = 0.22;
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.34, 0.03), woodMat);
-    blade.position.set(0.05, -0.78, 0.26);
-    blade.rotation.x = 0.22;
-    leftArm.add(pole, blade);
-  } else if (config.accessory === 'tasbih') {
-    const loop = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.015, 6, 10), goldMat);
-    loop.position.set(0, -0.43, 0.04);
-    leftArm.add(loop);
+  if (config.headwear === 'none') {
+    // Youthful proportion for Adik Danial
+    parts.bodyGroup.scale.setScalar(0.86);
   }
 
-  bodyGroup.add(leftArm, rightArm);
-
-  // Head + Facial Eyes + Headwear
-  const headGroup = new THREE.Group();
-  headGroup.position.y = 1.66;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 14, 12), skinMat);
-  head.castShadow = true;
-  headGroup.add(head);
-
-  const eyeGeo = new THREE.SphereGeometry(0.026, 8, 6);
-  const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
-  eyeL.position.set(-0.07, 0.02, 0.195);
-  const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
-  eyeR.position.set(0.07, 0.02, 0.195);
-  headGroup.add(eyeL, eyeR);
-
-  if (config.headwear === 'kopiah') {
-    const kopiah = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.21, 0.18, 14), kopiahMat);
-    kopiah.position.y = 0.18;
-    headGroup.add(kopiah);
-  } else if (config.headwear === 'terendak') {
-    const brim = new THREE.Mesh(new THREE.ConeGeometry(0.45, 0.22, 14), hatMat);
-    brim.position.y = 0.22;
-    headGroup.add(brim);
-  } else if (config.headwear === 'tudung') {
-    const hood = new THREE.Mesh(
-      new THREE.SphereGeometry(0.245, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.75),
-      tudungMat,
-    );
-    const drape = new THREE.Mesh(new THREE.ConeGeometry(0.31, 0.42, 12), tudungMat);
-    drape.position.y = -0.2;
-    const brooch = new THREE.Mesh(new THREE.OctahedronGeometry(0.032, 0), goldMat);
-    brooch.position.set(0, -0.15, 0.24);
-    headGroup.add(hood, drape, brooch);
-  } else {
-    const hair = new THREE.Mesh(
-      new THREE.SphereGeometry(0.225, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55),
-      kopiahMat,
-    );
-    hair.position.y = 0.03;
-    headGroup.add(hair);
-  }
-
-  bodyGroup.add(headGroup);
-
-  // Subtle interactive ground ring when player approaches / greets NPC
   const greetRing = new THREE.Mesh(
     new THREE.RingGeometry(0.62, 0.74, 24),
     new THREE.MeshBasicMaterial({
@@ -1350,16 +1267,103 @@ export function createVillagerCharacter(
   );
   greetRing.rotation.x = -Math.PI / 2;
   greetRing.position.y = 0.04;
-  root.add(greetRing);
+  parts.root.add(greetRing);
 
-  root.add(makeContactShadow(textures.contactShadow, 0.65));
+  parts.root.add(makeContactShadow(textures.contactShadow, 0.65));
 
-  return { root, bodyGroup, headGroup, leftArm, rightArm, leftFoot, rightFoot, greetRing };
+  return {
+    root: parts.root,
+    bodyGroup: parts.bodyGroup,
+    headGroup: parts.headGroup,
+    leftArm: parts.leftArm,
+    rightArm: parts.rightArm,
+    leftLeg: parts.leftLeg,
+    rightLeg: parts.rightLeg,
+    greetRing,
+  };
 }
 
 // =====================================================================
-// 5 ANIMAL SPECIES (Burung, Kucing, Arnab, Kambing, Itik)
+// REALISTIC 3D ANIMAL ANATOMY (Burung, Kucing, Arnab, Kambing, Ayam, Itik)
 // =====================================================================
+
+function addRealisticEyePair(
+  parent: THREE.Object3D,
+  xOffset: number,
+  yOffset: number,
+  zOffset: number,
+  eyeRadius: number,
+  irisHex: number,
+  slitPupil = false,
+): void {
+  const scleraMat = new THREE.MeshStandardMaterial({ color: 0xfefefe, roughness: 0.15 });
+  const irisMat = new THREE.MeshPhysicalMaterial({
+    color: irisHex,
+    roughness: 0.12,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.06,
+  });
+  const pupilMat = new THREE.MeshBasicMaterial({ color: 0x09090b });
+  const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+  [-1, 1].forEach((side) => {
+    const eyeGroup = new THREE.Group();
+    eyeGroup.position.set(side * xOffset, yOffset, zOffset);
+
+    const sclera = new THREE.Mesh(new THREE.SphereGeometry(eyeRadius, 10, 8), scleraMat);
+    sclera.scale.set(0.9, 1.0, 0.72);
+    eyeGroup.add(sclera);
+
+    const iris = new THREE.Mesh(new THREE.SphereGeometry(eyeRadius * 0.78, 10, 8), irisMat);
+    iris.position.z = eyeRadius * 0.36;
+    iris.scale.set(0.85, 0.92, 0.55);
+    eyeGroup.add(iris);
+
+    const pupil = new THREE.Mesh(
+      new THREE.SphereGeometry(eyeRadius * 0.44, 8, 8),
+      pupilMat,
+    );
+    pupil.position.z = eyeRadius * 0.58;
+    if (slitPupil) {
+      pupil.scale.set(0.45, 1.25, 0.45);
+    } else {
+      pupil.scale.set(0.85, 0.85, 0.45);
+    }
+    eyeGroup.add(pupil);
+
+    const glint = new THREE.Mesh(new THREE.SphereGeometry(eyeRadius * 0.18, 6, 6), glintMat);
+    glint.position.set(side * eyeRadius * 0.18, eyeRadius * 0.22, eyeRadius * 0.72);
+    eyeGroup.add(glint);
+
+    parent.add(eyeGroup);
+  });
+}
+
+function addWhiskers(
+  parent: THREE.Object3D,
+  xStart: number,
+  yCenter: number,
+  zCenter: number,
+  length: number,
+): void {
+  const whiskerMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
+  const whiskerGeo = new THREE.CylinderGeometry(0.0032, 0.0012, length, 5);
+  whiskerGeo.rotateZ(Math.PI / 2);
+
+  [-1, 1].forEach((side) => {
+    [-0.18, 0, 0.18].forEach((tilt, idx) => {
+      const w = new THREE.Mesh(whiskerGeo, whiskerMat);
+      w.position.set(
+        side * (xStart + length * 0.45),
+        yCenter + (1 - idx) * 0.012,
+        zCenter - idx * 0.008,
+      );
+      w.rotation.y = side * (-0.18 - idx * 0.08);
+      w.rotation.z = side * tilt;
+      parent.add(w);
+    });
+  });
+}
 
 export interface BirdRig {
   root: THREE.Group;
@@ -1369,97 +1373,241 @@ export interface BirdRig {
 
 export function createBurung(colorHex = 0xf8fafc): BirdRig {
   const root = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.62 });
-  const beakMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45 });
-  const tipMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 });
+  const bodyMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.6 });
+  const wingTipMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.65 });
+  const beakMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 });
+  const legMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.65 });
 
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), bodyMat);
-  body.scale.set(0.85, 0.75, 1.45);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), bodyMat);
-  head.position.set(0, 0.1, 0.22);
-  const beak = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.12, 6), beakMat);
-  beak.rotation.x = Math.PI / 2;
-  beak.position.set(0, 0.08, 0.34);
-  const tail = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.18, 4), tipMat);
-  tail.rotation.x = -Math.PI / 2.4;
-  tail.position.set(0, 0.04, -0.25);
+  // Streamlined Lathe body
+  const birdProfile = [
+    new THREE.Vector2(0.0, -0.24),
+    new THREE.Vector2(0.08, -0.15),
+    new THREE.Vector2(0.145, -0.02),
+    new THREE.Vector2(0.135, 0.12),
+    new THREE.Vector2(0.085, 0.22),
+    new THREE.Vector2(0.0, 0.26),
+  ];
+  const bodyGeo = new THREE.LatheGeometry(birdProfile, 14);
+  bodyGeo.rotateX(Math.PI / 2);
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
 
-  const wingGeo = new THREE.BoxGeometry(0.38, 0.03, 0.16);
-  wingGeo.translate(0.19, 0, 0);
-  const leftWing = new THREE.Mesh(wingGeo, bodyMat);
-  leftWing.position.set(0.08, 0.05, 0.02);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 10), bodyMat);
+  head.position.set(0, 0.11, 0.23);
+  addRealisticEyePair(head, 0.068, 0.02, 0.055, 0.022, 0x1e293b);
 
-  const rightWingGeo = new THREE.BoxGeometry(0.38, 0.03, 0.16);
-  rightWingGeo.translate(-0.19, 0, 0);
-  const rightWing = new THREE.Mesh(rightWingGeo, bodyMat);
-  rightWing.position.set(-0.08, 0.05, 0.02);
+  const upperBeak = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.12, 8), beakMat);
+  upperBeak.rotation.x = Math.PI / 2 + 0.08;
+  upperBeak.position.set(0, 0.095, 0.35);
 
-  root.add(body, head, beak, tail, leftWing, rightWing);
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.022, 0.22), wingTipMat);
+  tail.rotation.x = 0.2;
+  tail.position.set(0, 0.04, -0.28);
+
+  const makeWing = (side: -1 | 1) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.09, 0.05, 0.04);
+    const inner = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.026, 0.15), bodyMat);
+    inner.position.set(side * 0.12, 0, -0.01);
+    const outer = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.02, 0.11), wingTipMat);
+    outer.position.set(side * 0.31, -0.005, -0.03);
+    outer.rotation.y = side * -0.22;
+    pivot.add(inner, outer);
+    return pivot;
+  };
+
+  const leftWing = makeWing(1);
+  const rightWing = makeWing(-1);
+
+  [-0.045, 0.045].forEach((lx) => {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.009, 0.1, 6), legMat);
+    leg.position.set(lx, -0.13, -0.02);
+    root.add(leg);
+  });
+
+  root.add(body, head, upperBeak, tail, leftWing, rightWing);
   return { root, leftWing, rightWing };
 }
 
 export interface CatRig {
   root: THREE.Group;
+  bodyGroup: THREE.Group;
   headGroup: THREE.Group;
   tail: THREE.Object3D;
+  frontLeftLeg: THREE.Group;
+  frontRightLeg: THREE.Group;
+  backLeftLeg: THREE.Group;
+  backRightLeg: THREE.Group;
 }
 
 export function createKucing(textures: ProceduralTextureSet, furHex = 0xea9a48): CatRig {
   const root = new THREE.Group();
-  const furMat = new THREE.MeshStandardMaterial({ color: furHex, roughness: 0.82 });
-  const creamMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.82 });
-  const collarMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.5 });
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
 
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.26, 6, 10), furMat);
-  body.rotation.x = Math.PI / 2;
-  body.position.set(0, 0.24, 0);
-  body.castShadow = true;
-  root.add(body);
+  const furMat = new THREE.MeshStandardMaterial({
+    color: furHex,
+    map: textures.furAlbedo,
+    bumpMap: textures.furBump,
+    bumpScale: 0.018,
+    roughness: 0.85,
+  });
+  const creamMat = new THREE.MeshStandardMaterial({
+    color: 0xfef3c7,
+    map: textures.furAlbedo,
+    bumpMap: textures.furBump,
+    bumpScale: 0.015,
+    roughness: 0.86,
+  });
+  const noseMat = new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.4 });
+  const earInnerMat = new THREE.MeshStandardMaterial({ color: 0xfda4af, roughness: 0.7 });
+  const collarMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+  const bellMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.25, metalness: 0.85 });
 
-  const chest = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), creamMat);
-  chest.position.set(0, 0.25, 0.16);
-  root.add(chest);
+  // Sculpted feline torso via Lathe profile (chest, slim waist, haunches)
+  const catProfile = [
+    new THREE.Vector2(0.0, -0.27),
+    new THREE.Vector2(0.11, -0.23),
+    new THREE.Vector2(0.145, -0.12),
+    new THREE.Vector2(0.125, 0.0),
+    new THREE.Vector2(0.145, 0.14),
+    new THREE.Vector2(0.12, 0.24),
+    new THREE.Vector2(0.0, 0.28),
+  ];
+  const torsoGeo = new THREE.LatheGeometry(catProfile, 16);
+  torsoGeo.rotateX(Math.PI / 2);
+  const torso = new THREE.Mesh(torsoGeo, furMat);
+  torso.position.set(0, 0.29, 0);
+  torso.castShadow = true;
+  bodyGroup.add(torso);
 
+  // Soft cream chest ruff & belly
+  const chest = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), creamMat);
+  chest.scale.set(0.85, 1.05, 0.9);
+  chest.position.set(0, 0.28, 0.19);
+  bodyGroup.add(chest);
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.105, 0.13, 12), furMat);
+  neck.position.set(0, 0.37, 0.2);
+  neck.rotation.x = 0.45;
+  bodyGroup.add(neck);
+
+  // Detailed Feline Head
   const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.42, 0.22);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), furMat);
-  const earGeo = new THREE.ConeGeometry(0.055, 0.11, 4);
-  const earL = new THREE.Mesh(earGeo, furMat);
-  earL.position.set(-0.08, 0.13, 0);
-  const earR = new THREE.Mesh(earGeo, furMat);
-  earR.position.set(0.08, 0.13, 0);
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.02, 6, 12), collarMat);
-  collar.rotation.x = Math.PI / 2;
-  collar.position.y = -0.11;
-  headGroup.add(head, earL, earR, collar);
-  root.add(headGroup);
+  headGroup.position.set(0, 0.45, 0.25);
 
-  const legGeo = new THREE.CylinderGeometry(0.04, 0.035, 0.18, 6);
-  [
-    [-0.09, 0.13],
-    [0.09, 0.13],
-    [-0.09, -0.13],
-    [0.09, -0.13],
-  ].forEach(([lx, lz]) => {
-    const leg = new THREE.Mesh(legGeo, creamMat);
-    leg.position.set(lx, 0.09, lz);
-    root.add(leg);
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.132, 16, 14), furMat);
+  cranium.scale.set(1.06, 0.96, 1.02);
+  cranium.castShadow = true;
+  headGroup.add(cranium);
+
+  // Sculpted cheeks & whisker pads
+  [-0.04, 0.04].forEach((mx) => {
+    const pad = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), creamMat);
+    pad.position.set(mx, -0.032, 0.108);
+    pad.scale.set(1.0, 0.85, 0.92);
+    headGroup.add(pad);
+  });
+  const chin = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), creamMat);
+  chin.position.set(0, -0.068, 0.092);
+  headGroup.add(chin);
+
+  // Pink nose leather
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.026, 3), noseMat);
+  nose.rotation.x = Math.PI / 2;
+  nose.rotation.z = Math.PI;
+  nose.position.set(0, -0.01, 0.145);
+  headGroup.add(nose);
+
+  // Expressive green-amber cat eyes with vertical slit pupils
+  addRealisticEyePair(headGroup, 0.056, 0.024, 0.095, 0.029, 0x65a30d, true);
+
+  // 6 fine whiskers (misai)
+  addWhiskers(headGroup, 0.052, -0.028, 0.128, 0.13);
+
+  // Pointed ears with pink inner pinna
+  [-1, 1].forEach((side) => {
+    const earOuter = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.115, 4), furMat);
+    earOuter.position.set(side * 0.078, 0.132, 0.01);
+    earOuter.rotation.z = side * -0.22;
+    earOuter.rotation.y = side * 0.25;
+
+    const earInner = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.085, 4), earInnerMat);
+    earInner.position.set(side * 0.078, 0.125, 0.025);
+    earInner.rotation.z = side * -0.22;
+    earInner.rotation.y = side * 0.25;
+    headGroup.add(earOuter, earInner);
   });
 
-  const tailGeo = new THREE.CylinderGeometry(0.028, 0.02, 0.34, 6);
-  tailGeo.translate(0, 0.17, 0);
-  const tail = new THREE.Mesh(tailGeo, furMat);
-  tail.position.set(0, 0.26, -0.2);
-  tail.rotation.x = -0.65;
-  root.add(tail);
+  // Red collar with gold bell
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.018, 8, 16), collarMat);
+  collar.rotation.x = Math.PI / 2 + 0.3;
+  collar.position.set(0, -0.09, -0.02);
+  const bell = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 8), bellMat);
+  bell.position.set(0, -0.105, 0.08);
+  headGroup.add(collar, bell);
+  bodyGroup.add(headGroup);
 
-  root.add(makeContactShadow(textures.contactShadow, 0.38));
-  return { root, headGroup, tail };
+  // 4 Articulated Legs + Paws
+  const makeCatLeg = (lx: number, lz: number, isBack: boolean) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(lx, 0.23, lz);
+    const thigh = new THREE.Mesh(
+      new THREE.CapsuleGeometry(isBack ? 0.044 : 0.038, 0.08, 4, 8),
+      furMat,
+    );
+    thigh.position.y = -0.055;
+    thigh.rotation.x = isBack ? -0.22 : 0.08;
+    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.026, 0.12, 8), creamMat);
+    shin.position.set(0, -0.145, isBack ? -0.02 : 0.01);
+    const paw = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 6), creamMat);
+    paw.scale.set(1.0, 0.65, 1.32);
+    paw.position.set(0, -0.205, isBack ? 0.005 : 0.022);
+    pivot.add(thigh, shin, paw);
+    bodyGroup.add(pivot);
+    return pivot;
+  };
+
+  const frontLeftLeg = makeCatLeg(-0.082, 0.16, false);
+  const frontRightLeg = makeCatLeg(0.082, 0.16, false);
+  const backLeftLeg = makeCatLeg(-0.088, -0.17, true);
+  const backRightLeg = makeCatLeg(0.088, -0.17, true);
+
+  // Curved S-shape articulated tail
+  const tail = new THREE.Group();
+  tail.position.set(0, 0.31, -0.24);
+  const tailCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0, 0.12, -0.12),
+    new THREE.Vector3(0.03, 0.28, -0.17),
+    new THREE.Vector3(0.05, 0.38, -0.11),
+  ]);
+  const tailMesh = new THREE.Mesh(new THREE.TubeGeometry(tailCurve, 12, 0.024, 8, false), furMat);
+  tail.add(tailMesh);
+  bodyGroup.add(tail);
+
+  root.add(makeContactShadow(textures.contactShadow, 0.42));
+  return {
+    root,
+    bodyGroup,
+    headGroup,
+    tail,
+    frontLeftLeg,
+    frontRightLeg,
+    backLeftLeg,
+    backRightLeg,
+  };
 }
 
 export interface RabbitRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
+  headGroup: THREE.Group;
+  earL: THREE.Object3D;
+  earR: THREE.Object3D;
+  frontLeftLeg: THREE.Group;
+  frontRightLeg: THREE.Group;
+  backLeftLeg: THREE.Group;
+  backRightLeg: THREE.Group;
 }
 
 export function createArnab(textures: ProceduralTextureSet, furHex = 0xf8fafc): RabbitRig {
@@ -1467,128 +1615,508 @@ export function createArnab(textures: ProceduralTextureSet, furHex = 0xf8fafc): 
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
 
-  const furMat = new THREE.MeshStandardMaterial({ color: furHex, roughness: 0.85 });
-  const earInnerMat = new THREE.MeshStandardMaterial({ color: 0xfca5a5, roughness: 0.75 });
+  const furMat = new THREE.MeshStandardMaterial({
+    color: furHex,
+    map: textures.furAlbedo,
+    bumpMap: textures.furBump,
+    bumpScale: 0.022,
+    roughness: 0.88,
+  });
+  const earInnerMat = new THREE.MeshStandardMaterial({ color: 0xfda4af, roughness: 0.72 });
+  const noseMat = new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.42 });
 
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), furMat);
-  body.scale.set(0.9, 0.88, 1.25);
-  body.position.y = 0.18;
+  // Plump pear-shaped rabbit body
+  const rabbitProfile = [
+    new THREE.Vector2(0.0, -0.22),
+    new THREE.Vector2(0.145, -0.17),
+    new THREE.Vector2(0.18, -0.05),
+    new THREE.Vector2(0.155, 0.08),
+    new THREE.Vector2(0.115, 0.18),
+    new THREE.Vector2(0.0, 0.22),
+  ];
+  const bodyGeo = new THREE.LatheGeometry(rabbitProfile, 16);
+  bodyGeo.rotateX(Math.PI / 2);
+  const body = new THREE.Mesh(bodyGeo, furMat);
+  body.position.set(0, 0.19, 0);
   body.castShadow = true;
+  bodyGroup.add(body);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), furMat);
-  head.position.set(0, 0.31, 0.16);
+  // Soft rabbit head with puffed cheeks, eyes, twitching pink nose & whiskers
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.31, 0.18);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 14, 12), furMat);
+  head.scale.set(0.96, 0.92, 1.08);
+  headGroup.add(head);
 
-  const earGeo = new THREE.CapsuleGeometry(0.032, 0.16, 4, 8);
-  const earL = new THREE.Mesh(earGeo, furMat);
-  earL.position.set(-0.055, 0.47, 0.14);
-  earL.rotation.z = 0.15;
-  const earR = new THREE.Mesh(earGeo, earInnerMat);
-  earR.position.set(0.055, 0.47, 0.14);
-  earR.rotation.z = -0.15;
+  const noseBump = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 8), furMat);
+  noseBump.position.set(0, -0.02, 0.11);
+  const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), noseMat);
+  noseTip.position.set(0, -0.01, 0.152);
+  headGroup.add(noseBump, noseTip);
 
-  const cottontail = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), furMat);
-  cottontail.position.set(0, 0.18, -0.22);
+  addRealisticEyePair(headGroup, 0.068, 0.025, 0.075, 0.024, 0x3f2412);
+  addWhiskers(headGroup, 0.042, -0.022, 0.125, 0.1);
 
-  bodyGroup.add(body, head, earL, earR, cottontail);
-  root.add(makeContactShadow(textures.contactShadow, 0.34));
-  return { root, bodyGroup };
+  // Long sculpted outer + pink inner ears
+  const makeEar = (side: -1 | 1) => {
+    const earPivot = new THREE.Group();
+    earPivot.position.set(side * 0.052, 0.1, -0.02);
+    earPivot.rotation.z = side * -0.16;
+    earPivot.rotation.x = -0.14;
+
+    const outer = new THREE.Mesh(new THREE.CapsuleGeometry(0.036, 0.17, 6, 10), furMat);
+    outer.scale.set(0.95, 1.0, 0.48);
+    outer.position.y = 0.095;
+    const inner = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.13, 4, 8), earInnerMat);
+    inner.scale.set(0.9, 1.0, 0.35);
+    inner.position.set(0, 0.095, 0.012);
+    earPivot.add(outer, inner);
+    headGroup.add(earPivot);
+    return earPivot;
+  };
+  const earL = makeEar(-1);
+  const earR = makeEar(1);
+  bodyGroup.add(headGroup);
+
+  // 4 Articulated Legs (bent hind haunches + long feet, slender forelegs)
+  const makeFrontLeg = (lx: number) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(lx, 0.14, 0.13);
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.024, 0.12, 8), furMat);
+    arm.position.y = -0.06;
+    const paw = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), furMat);
+    paw.scale.set(1, 0.6, 1.35);
+    paw.position.set(0, -0.12, 0.02);
+    pivot.add(arm, paw);
+    bodyGroup.add(pivot);
+    return pivot;
+  };
+  const makeHindLeg = (lx: number) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(lx, 0.15, -0.1);
+    const haunch = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), furMat);
+    haunch.scale.set(0.75, 1.05, 1.15);
+    haunch.position.set(0, -0.03, -0.01);
+    const hindFoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.12, 4, 8), furMat);
+    hindFoot.rotation.x = Math.PI / 2;
+    hindFoot.position.set(0, -0.125, 0.045);
+    pivot.add(haunch, hindFoot);
+    bodyGroup.add(pivot);
+    return pivot;
+  };
+
+  const frontLeftLeg = makeFrontLeg(-0.075);
+  const frontRightLeg = makeFrontLeg(0.075);
+  const backLeftLeg = makeHindLeg(-0.105);
+  const backRightLeg = makeHindLeg(0.105);
+
+  // Fluffy cottontail
+  const cottontail = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), furMat);
+  cottontail.position.set(0, 0.19, -0.24);
+  bodyGroup.add(cottontail);
+
+  root.add(makeContactShadow(textures.contactShadow, 0.38));
+  return {
+    root,
+    bodyGroup,
+    headGroup,
+    earL,
+    earR,
+    frontLeftLeg,
+    frontRightLeg,
+    backLeftLeg,
+    backRightLeg,
+  };
 }
 
 export interface GoatRig {
   root: THREE.Group;
   headGroup: THREE.Group;
   tail: THREE.Object3D;
+  frontLeftLeg: THREE.Group;
+  frontRightLeg: THREE.Group;
+  backLeftLeg: THREE.Group;
+  backRightLeg: THREE.Group;
 }
 
 export function createKambing(textures: ProceduralTextureSet, furHex = 0xe5e0d5): GoatRig {
   const root = new THREE.Group();
-  const furMat = new THREE.MeshStandardMaterial({ color: furHex, roughness: 0.86 });
-  const hornMat = new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.55 });
-  const hoofMat = new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.75 });
+  const furMat = new THREE.MeshStandardMaterial({
+    color: furHex,
+    map: textures.furAlbedo,
+    bumpMap: textures.furBump,
+    bumpScale: 0.028,
+    roughness: 0.88,
+  });
+  const muzzleMat = new THREE.MeshStandardMaterial({ color: 0xc2b5a3, roughness: 0.78 });
+  const hornMat = new THREE.MeshStandardMaterial({
+    color: 0x44403c,
+    bumpMap: textures.barkBump,
+    bumpScale: 0.02,
+    roughness: 0.55,
+  });
+  const hoofMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.7 });
 
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.48, 8, 12), furMat);
-  body.rotation.x = Math.PI / 2;
-  body.position.y = 0.52;
+  // Sculpted barrel torso via Lathe profile
+  const goatProfile = [
+    new THREE.Vector2(0.0, -0.44),
+    new THREE.Vector2(0.19, -0.36),
+    new THREE.Vector2(0.255, -0.14),
+    new THREE.Vector2(0.265, 0.06),
+    new THREE.Vector2(0.23, 0.28),
+    new THREE.Vector2(0.16, 0.4),
+    new THREE.Vector2(0.0, 0.44),
+  ];
+  const bodyGeo = new THREE.LatheGeometry(goatProfile, 16);
+  bodyGeo.rotateX(Math.PI / 2);
+  const body = new THREE.Mesh(bodyGeo, furMat);
+  body.scale.set(0.92, 1.05, 1.0);
+  body.position.y = 0.56;
   body.castShadow = true;
   root.add(body);
 
-  const legGeo = new THREE.CylinderGeometry(0.05, 0.04, 0.42, 8);
-  [
-    [-0.14, 0.22],
-    [0.14, 0.22],
-    [-0.14, -0.22],
-    [0.14, -0.22],
-  ].forEach(([lx, lz]) => {
-    const leg = new THREE.Mesh(legGeo, hoofMat);
-    leg.position.set(lx, 0.21, lz);
-    root.add(leg);
+  // Muscular neck joining chest to head
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.165, 0.34, 12), furMat);
+  neck.position.set(0, 0.71, 0.34);
+  neck.rotation.x = 0.55;
+  neck.castShadow = true;
+  root.add(neck);
+
+  // 4 Articulated Legs + Cloven Hooves
+  const makeGoatLeg = (lx: number, lz: number) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(lx, 0.43, lz);
+    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.045, 0.22, 8), furMat);
+    upper.position.y = -0.1;
+    const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.036, 0.17, 8), muzzleMat);
+    lower.position.y = -0.27;
+    const hoof = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.046, 0.07, 8), hoofMat);
+    hoof.position.y = -0.38;
+    pivot.add(upper, lower, hoof);
+    root.add(pivot);
+    return pivot;
+  };
+
+  const frontLeftLeg = makeGoatLeg(-0.135, 0.25);
+  const frontRightLeg = makeGoatLeg(0.135, 0.25);
+  const backLeftLeg = makeGoatLeg(-0.145, -0.26);
+  const backRightLeg = makeGoatLeg(0.145, -0.26);
+
+  // Detailed Goat Head: tapered snout, nostrils, realistic eyes, drooping ears, beard, curved ribbed horns
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.85, 0.44);
+
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.135, 14, 12), furMat);
+  cranium.scale.set(0.92, 0.96, 1.15);
+  headGroup.add(cranium);
+
+  const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.105, 0.22, 12), muzzleMat);
+  snout.rotation.x = Math.PI / 2 + 0.25;
+  snout.position.set(0, -0.04, 0.15);
+  headGroup.add(snout);
+
+  const muzzleTip = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), muzzleMat);
+  muzzleTip.scale.set(0.96, 0.78, 0.95);
+  muzzleTip.position.set(0, -0.07, 0.25);
+  headGroup.add(muzzleTip);
+
+  // Horizontal-pupil amber goat eyes
+  addRealisticEyePair(headGroup, 0.095, 0.035, 0.075, 0.028, 0xd97706);
+
+  // Drooping sculpted goat ears
+  [-1, 1].forEach((side) => {
+    const ear = new THREE.Mesh(new THREE.CapsuleGeometry(0.034, 0.13, 4, 8), furMat);
+    ear.scale.set(1.0, 1.0, 0.38);
+    ear.position.set(side * 0.145, 0.01, -0.01);
+    ear.rotation.z = side * 0.85;
+    ear.rotation.y = side * -0.2;
+    headGroup.add(ear);
   });
 
-  const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.74, 0.38);
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.34), furMat);
-  const beard = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.14, 6), furMat);
-  beard.rotation.x = Math.PI;
-  beard.position.set(0, -0.15, 0.1);
-  const hornGeo = new THREE.ConeGeometry(0.035, 0.22, 6);
-  const hornL = new THREE.Mesh(hornGeo, hornMat);
-  hornL.position.set(-0.07, 0.18, -0.05);
-  hornL.rotation.x = -0.45;
-  const hornR = new THREE.Mesh(hornGeo, hornMat);
-  hornR.position.set(0.07, 0.18, -0.05);
-  hornR.rotation.x = -0.45;
-  headGroup.add(head, beard, hornL, hornR);
+  // Chin Beard (Janggut) built with layered tufts
+  const beardMain = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.17, 7), furMat);
+  beardMain.rotation.x = Math.PI + 0.18;
+  beardMain.position.set(0, -0.165, 0.16);
+  const beardTuft = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.13, 6), muzzleMat);
+  beardTuft.rotation.x = Math.PI + 0.1;
+  beardTuft.position.set(0, -0.185, 0.125);
+  headGroup.add(beardMain, beardTuft);
+
+  // Swept-back curved horns via TubeGeometry
+  [-1, 1].forEach((side) => {
+    const curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(side * 0.055, 0.1, 0.0),
+      new THREE.Vector3(side * 0.1, 0.24, -0.08),
+      new THREE.Vector3(side * 0.14, 0.27, -0.22),
+    );
+    const horn = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.028, 8, false), hornMat);
+    horn.castShadow = true;
+    headGroup.add(horn);
+  });
+
   root.add(headGroup);
 
-  const tail = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.16, 6), furMat);
-  tail.position.set(0, 0.58, -0.42);
-  tail.rotation.x = -0.7;
+  const tail = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.17, 7), furMat);
+  tail.position.set(0, 0.68, -0.45);
+  tail.rotation.x = -0.65;
   root.add(tail);
 
-  root.add(makeContactShadow(textures.contactShadow, 0.62));
-  return { root, headGroup, tail };
+  root.add(makeContactShadow(textures.contactShadow, 0.65));
+  return {
+    root,
+    headGroup,
+    tail,
+    frontLeftLeg,
+    frontRightLeg,
+    backLeftLeg,
+    backRightLeg,
+  };
+}
+
+export interface ChickenRig {
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  headGroup: THREE.Group;
+  leftWing: THREE.Group;
+  rightWing: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
+}
+
+export function createAyam(
+  textures: ProceduralTextureSet,
+  isRooster = true,
+  plumageHex = isRooster ? 0xb45309 : 0xd6b078,
+): ChickenRig {
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: plumageHex,
+    map: textures.featherAlbedo,
+    bumpMap: textures.featherBump,
+    bumpScale: 0.025,
+    roughness: 0.72,
+  });
+  const breastMat = new THREE.MeshStandardMaterial({
+    color: isRooster ? 0x292524 : plumageHex,
+    map: textures.featherAlbedo,
+    bumpMap: textures.featherBump,
+    bumpScale: 0.02,
+    roughness: 0.74,
+  });
+  const tailMat = new THREE.MeshStandardMaterial({
+    color: isRooster ? 0x115e59 : 0x57412b,
+    map: textures.featherAlbedo,
+    roughness: 0.45,
+    metalness: isRooster ? 0.18 : 0.02,
+  });
+  const combMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+  const beakMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 });
+  const legMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.55 });
+
+  // Plump sculpted chicken torso
+  const chickenProfile = [
+    new THREE.Vector2(0.0, -0.2),
+    new THREE.Vector2(0.11, -0.15),
+    new THREE.Vector2(0.165, -0.03),
+    new THREE.Vector2(0.17, 0.08),
+    new THREE.Vector2(0.125, 0.17),
+    new THREE.Vector2(0.0, 0.21),
+  ];
+  const torsoGeo = new THREE.LatheGeometry(chickenProfile, 16);
+  torsoGeo.rotateX(Math.PI / 2);
+  const torso = new THREE.Mesh(torsoGeo, bodyMat);
+  torso.scale.set(0.92, 0.96, 1.0);
+  torso.position.set(0, 0.3, 0);
+  torso.castShadow = true;
+  bodyGroup.add(torso);
+
+  const breast = new THREE.Mesh(new THREE.SphereGeometry(0.135, 12, 10), breastMat);
+  breast.scale.set(0.95, 1.05, 0.92);
+  breast.position.set(0, 0.29, 0.11);
+  bodyGroup.add(breast);
+
+  // Layered Feather Wings
+  const makeChickenWing = (side: -1 | 1) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.145, 0.33, 0.02);
+    const primary = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), bodyMat);
+    primary.scale.set(0.35, 0.72, 1.38);
+    primary.position.set(side * 0.01, -0.02, -0.04);
+    const tips = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.09, 0.15), tailMat);
+    tips.position.set(side * 0.015, -0.04, -0.13);
+    tips.rotation.x = 0.22;
+    pivot.add(primary, tips);
+    bodyGroup.add(pivot);
+    return pivot;
+  };
+  const leftWing = makeChickenWing(-1);
+  const rightWing = makeChickenWing(1);
+
+  // Fanned arched tail plumes
+  const tailGroup = new THREE.Group();
+  tailGroup.position.set(0, 0.36, -0.18);
+  const plumeCount = isRooster ? 5 : 3;
+  for (let i = 0; i < plumeCount; i++) {
+    const offset = (i - (plumeCount - 1) / 2) * 0.16;
+    const plume = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.028, isRooster ? 0.22 : 0.13, 4, 8),
+      tailMat,
+    );
+    plume.scale.set(0.45, 1.0, 1.15);
+    plume.position.set(offset * 0.18, isRooster ? 0.1 : 0.06, -0.07);
+    plume.rotation.x = isRooster ? -0.75 : -0.52;
+    plume.rotation.z = -offset * 0.9;
+    tailGroup.add(plume);
+  }
+  bodyGroup.add(tailGroup);
+
+  // Articulated Neck & Head (Beak, Red Scalloped Comb / Balung, Wattles, Clear Eyes)
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.42, 0.16);
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.088, 0.17, 10), bodyMat);
+  neck.position.set(0, 0.06, 0.01);
+  neck.rotation.x = 0.18;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.078, 12, 10), bodyMat);
+  head.position.set(0, 0.16, 0.04);
+  headGroup.add(neck, head);
+
+  addRealisticEyePair(headGroup, 0.056, 0.175, 0.068, 0.018, 0xd97706);
+
+  // 2-part curved beak (Paruh)
+  const upperBeak = new THREE.Mesh(new THREE.ConeGeometry(0.025, 0.085, 8), beakMat);
+  upperBeak.rotation.x = Math.PI / 2 + 0.15;
+  upperBeak.position.set(0, 0.158, 0.138);
+  const lowerBeak = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.065, 6), beakMat);
+  lowerBeak.rotation.x = Math.PI / 2;
+  lowerBeak.position.set(0, 0.142, 0.126);
+  headGroup.add(upperBeak, lowerBeak);
+
+  // Scalloped Multi-Lobe Red Comb (Balung)
+  const combLobes = isRooster ? [0.028, 0.034, 0.032, 0.026] : [0.018, 0.02, 0.016];
+  combLobes.forEach((rad, idx) => {
+    const lobe = new THREE.Mesh(new THREE.SphereGeometry(rad, 8, 6), combMat);
+    lobe.scale.set(0.55, 1.35, 0.9);
+    lobe.position.set(0, 0.238 + (idx === 1 ? 0.012 : 0), 0.085 - idx * 0.028);
+    headGroup.add(lobe);
+  });
+
+  // Twin Red Wattles under beak
+  [-0.02, 0.02].forEach((wx) => {
+    const wattle = new THREE.Mesh(new THREE.SphereGeometry(isRooster ? 0.024 : 0.014, 8, 6), combMat);
+    wattle.scale.set(0.6, 1.4, 0.85);
+    wattle.position.set(wx, 0.115, 0.105);
+    headGroup.add(wattle);
+  });
+  bodyGroup.add(headGroup);
+
+  // Scaled Yellow Legs + 3 Forward Toes + Rear Claw
+  const makeChickenLeg = (lx: number) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(lx, 0.22, 0.0);
+    const drumstick = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), bodyMat);
+    drumstick.scale.set(0.85, 1.25, 0.95);
+    drumstick.position.y = -0.04;
+    const tarsus = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.013, 0.14, 7), legMat);
+    tarsus.position.y = -0.14;
+    pivot.add(drumstick, tarsus);
+
+    [-0.32, 0, 0.32].forEach((ang) => {
+      const toe = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.006, 0.075, 5), legMat);
+      toe.rotation.x = Math.PI / 2;
+      toe.rotation.z = -ang;
+      toe.position.set(Math.sin(ang) * 0.032, -0.21, 0.035);
+      pivot.add(toe);
+    });
+    const rearToe = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.005, 0.04, 5), legMat);
+    rearToe.rotation.x = Math.PI / 2;
+    rearToe.position.set(0, -0.205, -0.02);
+    pivot.add(rearToe);
+
+    bodyGroup.add(pivot);
+    return pivot;
+  };
+
+  const leftLeg = makeChickenLeg(-0.072);
+  const rightLeg = makeChickenLeg(0.072);
+
+  root.add(makeContactShadow(textures.contactShadow, 0.32));
+  return { root, bodyGroup, headGroup, leftWing, rightWing, leftLeg, rightLeg };
 }
 
 export interface DuckRig {
   root: THREE.Group;
   headGroup: THREE.Group;
+  leftWing: THREE.Object3D;
+  rightWing: THREE.Object3D;
 }
 
 export function createItik(textures: ProceduralTextureSet, isWhite = true): DuckRig {
   const root = new THREE.Group();
   const featherMat = new THREE.MeshStandardMaterial({
     color: isWhite ? 0xfefce8 : 0x78350f,
-    roughness: 0.72,
+    map: textures.featherAlbedo,
+    bumpMap: textures.featherBump,
+    bumpScale: 0.018,
+    roughness: 0.7,
   });
   const headMat = new THREE.MeshStandardMaterial({
     color: isWhite ? 0xfefce8 : 0x065f46,
-    roughness: 0.55,
+    roughness: 0.52,
   });
-  const billMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.4 });
+  const billMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.38 });
 
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.19, 12, 10), featherMat);
-  body.scale.set(0.85, 0.72, 1.32);
+  const duckProfile = [
+    new THREE.Vector2(0.0, -0.26),
+    new THREE.Vector2(0.13, -0.18),
+    new THREE.Vector2(0.18, -0.02),
+    new THREE.Vector2(0.165, 0.14),
+    new THREE.Vector2(0.1, 0.24),
+    new THREE.Vector2(0.0, 0.27),
+  ];
+  const bodyGeo = new THREE.LatheGeometry(duckProfile, 16);
+  bodyGeo.rotateX(Math.PI / 2);
+  const body = new THREE.Mesh(bodyGeo, featherMat);
+  body.scale.set(0.95, 0.85, 1.0);
   body.position.y = 0.22;
   body.castShadow = true;
   root.add(body);
 
+  const makeDuckWing = (side: -1 | 1) => {
+    const wing = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), featherMat);
+    wing.scale.set(0.32, 0.65, 1.45);
+    wing.position.set(side * 0.16, 0.24, -0.02);
+    root.add(wing);
+    return wing;
+  };
+  const leftWing = makeDuckWing(-1);
+  const rightWing = makeDuckWing(1);
+
   const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.34, 0.19);
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.18, 8), headMat);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), headMat);
-  head.position.y = 0.11;
-  const bill = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.04, 0.13), billMat);
-  bill.position.set(0, 0.09, 0.12);
+  headGroup.position.set(0, 0.34, 0.2);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.08, 0.19, 10), headMat);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), headMat);
+  head.position.y = 0.12;
+  addRealisticEyePair(headGroup, 0.068, 0.14, 0.048, 0.019, 0x1e293b);
+
+  const bill = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.08, 4, 8), billMat);
+  bill.rotation.x = Math.PI / 2;
+  bill.scale.set(1.3, 1.0, 0.45);
+  bill.position.set(0, 0.1, 0.12);
   headGroup.add(neck, head, bill);
   root.add(headGroup);
 
   [-0.08, 0.08].forEach((fx) => {
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.03, 0.12), billMat);
-    foot.position.set(fx, 0.02, 0.04);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.022, 0.12), billMat);
+    foot.position.set(fx, 0.018, 0.04);
     root.add(foot);
   });
 
   root.add(makeContactShadow(textures.contactShadow, 0.34));
-  return { root, headGroup };
+  return { root, headGroup, leftWing, rightWing };
 }
+
 

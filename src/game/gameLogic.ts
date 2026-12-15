@@ -499,7 +499,7 @@ export function coastlineX(z: number): number {
 }
 
 export function isOnCoastalJetty(x: number, z: number): boolean {
-  return z >= 0.7 && z <= 3.3 && x >= 24.0 && x <= 34.5;
+  return z >= 0.7 && z <= 3.3 && x >= 24.0 && x <= 35.0;
 }
 
 export function isOnTownRoad(x: number, z: number): boolean {
@@ -520,7 +520,7 @@ export function groundHeightAt(x: number, z: number): number {
   const distToSea = coast - x;
 
   if (distToSea <= 0) {
-    return Math.max(-2.2, distToSea * 0.14 - 0.2);
+    return Math.max(-2.6, distToSea * 0.45 - 0.36);
   }
 
   // Keep roads, village heart & town buildings flat so doors/interiors align smoothly
@@ -772,7 +772,7 @@ export function clampAndResolvePlayerPosition(
   // 3. Coastal ocean shoreline (except wooden jetty)
   const coast = coastlineX(z);
   if (isOnCoastalJetty(x, z)) {
-    x = Math.min(x, 34.0);
+    x = Math.min(x, 34.6);
   } else if (x > coast - 0.55) {
     x = coast - 0.55;
   }
@@ -1168,3 +1168,289 @@ export function calculateMasteryGrade(
   }
   return { title: 'Peneroka Nahawand Tekun', grade: 'B+' };
 }
+
+// =====================================================================
+// MULTIPLAYER LEADERBOARD & IDENTITY ISOLATION HELPERS
+// =====================================================================
+
+export interface LeaderboardPlayerInput {
+  id: string;
+  name: string;
+  gender: 'lelaki' | 'perempuan';
+  outfit: string;
+  isHost?: boolean;
+  ready?: boolean;
+  score: number;
+  cpDone: number;
+  lives: number;
+  boatId?: string | null;
+}
+
+export interface LeaderboardEntry {
+  id: string;
+  name: string;
+  gender: 'lelaki' | 'perempuan';
+  outfit: string;
+  isHost: boolean;
+  isSelf: boolean;
+  ready: boolean;
+  score: number;
+  cpDone: number;
+  lives: number;
+  boatId: string | null;
+}
+
+export function buildSortedLeaderboard(
+  localPlayer: LeaderboardPlayerInput,
+  remoteRoster: readonly LeaderboardPlayerInput[],
+): LeaderboardEntry[] {
+  const byId = new Map<string, LeaderboardEntry>();
+
+  for (const r of remoteRoster) {
+    if (!r || !r.id || r.id === localPlayer.id) continue;
+    const cleanName = r.name.trim() || (r.isHost ? 'Guru (Hos)' : 'Pemain');
+    byId.set(r.id, {
+      id: r.id,
+      name: cleanName,
+      gender: r.gender === 'perempuan' ? 'perempuan' : 'lelaki',
+      outfit: r.outfit || 'melayu_tradisi',
+      isHost: Boolean(r.isHost),
+      isSelf: false,
+      ready: Boolean(r.ready),
+      score: Math.max(0, Math.round(Number(r.score) || 0)),
+      cpDone: Math.max(0, Math.min(4, Math.round(Number(r.cpDone) || 0))),
+      lives: Math.max(0, Math.min(MAX_LIVES, Math.round(Number(r.lives) || MAX_LIVES))),
+      boatId: r.boatId ?? null,
+    });
+  }
+
+  // Always preserve exact owner identity & live score of the current device
+  const localCleanName =
+    localPlayer.name.trim() || (localPlayer.isHost ? 'Guru (Hos)' : 'Pemain');
+  byId.set(localPlayer.id, {
+    id: localPlayer.id,
+    name: localCleanName,
+    gender: localPlayer.gender === 'perempuan' ? 'perempuan' : 'lelaki',
+    outfit: localPlayer.outfit || 'melayu_tradisi',
+    isHost: Boolean(localPlayer.isHost),
+    isSelf: true,
+    ready: Boolean(localPlayer.ready ?? true),
+    score: Math.max(0, Math.round(Number(localPlayer.score) || 0)),
+    cpDone: Math.max(0, Math.min(4, Math.round(Number(localPlayer.cpDone) || 0))),
+    lives: Math.max(0, Math.min(MAX_LIVES, Math.round(Number(localPlayer.lives) || MAX_LIVES))),
+    boatId: localPlayer.boatId ?? null,
+  });
+
+  return Array.from(byId.values()).sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.cpDone !== a.cpDone) return b.cpDone - a.cpDone;
+    if (a.isHost !== b.isHost) return a.isHost ? -1 : 1;
+    const nameCmp = a.name.localeCompare(b.name, 'ms');
+    if (nameCmp !== 0) return nameCmp;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+// =====================================================================
+// COASTAL BOAT & SAMPAN NAVIGATION PHYSICS
+// =====================================================================
+
+export type BoatKind = 'sampan' | 'bot';
+
+export interface CoastalBoatDef {
+  id: string;
+  label: string;
+  kind: BoatKind;
+  x: number;
+  z: number;
+  yaw: number;
+  maxSpeed: number;
+  turnSpeed: number;
+}
+
+export const COASTAL_BOATS: CoastalBoatDef[] = [
+  {
+    id: 'sampan_1',
+    label: 'Sampan Jeti',
+    kind: 'sampan',
+    x: 35.6,
+    z: 4.9,
+    yaw: 0.45,
+    maxSpeed: 8.6,
+    turnSpeed: 2.35,
+  },
+  {
+    id: 'sampan_2',
+    label: 'Sampan Pantai',
+    kind: 'sampan',
+    x: 34.5,
+    z: -9.5,
+    yaw: -0.45,
+    maxSpeed: 8.6,
+    turnSpeed: 2.35,
+  },
+  {
+    id: 'bot_1',
+    label: 'Bot Nelayan',
+    kind: 'bot',
+    x: 37.5,
+    z: -0.6,
+    yaw: 0.15,
+    maxSpeed: 12.2,
+    turnSpeed: 2.05,
+  },
+];
+
+export interface BoatSyncState {
+  id: string;
+  x: number;
+  z: number;
+  yaw: number;
+  moving: boolean;
+}
+
+export interface BoatMotionState {
+  x: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  roll: number;
+  pitch: number;
+}
+
+export interface BoatControlInput {
+  throttle: number; // -1..+1 (forward positive, reverse negative)
+  steer: number; // -1..+1 (+1 = turn right / -yaw, -1 = turn left / +yaw)
+  boost: boolean;
+  maxSpeed?: number;
+  turnSpeed?: number;
+}
+
+export function getOceanWaveHeight(x: number, z: number, elapsed: number): number {
+  const w1 = Math.sin(x * 0.38 + elapsed * 1.45) * 0.07;
+  const w2 = Math.cos(z * 0.29 + elapsed * 1.12) * 0.055;
+  return -0.22 + w1 + w2;
+}
+
+export function clampBoatPosition(
+  nextX: number,
+  nextZ: number,
+  boatRadius = 1.15,
+): { x: number; z: number } {
+  let x = Math.min(120, nextX);
+  let z = Math.max(-115, Math.min(115, nextZ));
+
+  // Avoid clipping wooden jetty deck & pilings (x: 24.0..35.0, z: 0.5..3.5)
+  const pushedJetty = resolveCircleLocalBox(x, z, boatRadius, {
+    cx: 29.5,
+    cz: 2.0,
+    halfW: 5.6,
+    halfD: 1.55,
+  });
+  x = pushedJetty.x;
+  z = pushedJetty.z;
+
+  // Keep hull floating visibly in deep blue water offshore
+  const minSeaX = coastlineX(z) + 1.85 + boatRadius * 0.55;
+  if (x < minSeaX) {
+    x = minSeaX;
+  }
+
+  return { x, z };
+}
+
+export function stepBoatMotion(
+  state: BoatMotionState,
+  input: BoatControlInput,
+  dt: number,
+): BoatMotionState {
+  const maxFwd = (input.maxSpeed ?? 9.5) * (input.boost ? 1.4 : 1.0);
+  const maxRev = maxFwd * 0.52;
+  const turnRate = input.turnSpeed ?? 2.2;
+
+  const targetSpeed =
+    input.throttle > 0.02
+      ? input.throttle * maxFwd
+      : input.throttle < -0.02
+      ? input.throttle * maxRev
+      : 0;
+
+  const accelRate = Math.abs(targetSpeed) > 0.1 ? 3.2 : 1.9;
+  const blend = 1 - Math.exp(-accelRate * dt);
+  const nextSpeed = state.speed + (targetSpeed - state.speed) * blend;
+
+  // Rudder responsiveness: works gently at low speed and reverses steer sign when backing up
+  const speedRatio = Math.min(1, Math.abs(nextSpeed) / 3.2);
+  const reverseFactor = nextSpeed < -0.4 ? -1 : 1;
+  const effectiveSteer = -input.steer * turnRate * (0.42 + 0.58 * speedRatio) * reverseFactor;
+  const nextYaw = state.yaw + effectiveSteer * dt;
+
+  // Boat local forward vector corresponds to +X when yaw = 0? Let's match createSampanBoat (+X is bow -> forward = (cos(yaw), -sin(yaw)))
+  const fwdX = Math.cos(nextYaw);
+  const fwdZ = -Math.sin(nextYaw);
+
+  const clamped = clampBoatPosition(
+    state.x + fwdX * nextSpeed * dt,
+    state.z + fwdZ * nextSpeed * dt,
+  );
+
+  // Dampen speed if pressed squarely against shore/jetty
+  const actualStep = Math.hypot(clamped.x - state.x, clamped.z - state.z);
+  const expectedStep = Math.abs(nextSpeed * dt);
+  const adjustedSpeed =
+    expectedStep > 0.02 && actualStep < expectedStep * 0.25 ? nextSpeed * 0.25 : nextSpeed;
+
+  const targetRoll = THREE_CLAMP(input.steer * (0.04 + 0.08 * speedRatio), -0.14, 0.14);
+  const targetPitch = THREE_CLAMP((targetSpeed - state.speed) * 0.012, -0.08, 0.08);
+  const tiltBlend = 1 - Math.exp(-6.5 * dt);
+
+  return {
+    x: clamped.x,
+    z: clamped.z,
+    yaw: nextYaw,
+    speed: Math.abs(adjustedSpeed) < 0.03 && Math.abs(input.throttle) < 0.02 ? 0 : adjustedSpeed,
+    roll: state.roll + (targetRoll - state.roll) * tiltBlend,
+    pitch: state.pitch + (targetPitch - state.pitch) * tiltBlend,
+  };
+}
+
+function THREE_CLAMP(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+export function findNearestAvailableBoat(
+  px: number,
+  pz: number,
+  boats: readonly { id: string; label: string; kind: BoatKind; x: number; z: number }[],
+  occupiedIds: ReadonlySet<string>,
+  maxRadius = 6.2,
+): { id: string; label: string; kind: BoatKind; x: number; z: number } | null {
+  let best: { id: string; label: string; kind: BoatKind; x: number; z: number } | null = null;
+  let bestDist = Infinity;
+  for (const b of boats) {
+    if (occupiedIds.has(b.id)) continue;
+    const dist = Math.hypot(px - b.x, pz - b.z);
+    if (dist <= maxRadius && dist < bestDist) {
+      bestDist = dist;
+      best = b;
+    }
+  }
+  return best;
+}
+
+export function findSafeDisembarkSpot(
+  boatX: number,
+  boatZ: number,
+  openDoorIds?: ReadonlySet<string>,
+): Vec2 {
+  // If close to the coastal wooden jetty, step cleanly onto the jetty deck
+  if (boatZ >= -3.0 && boatZ <= 7.0 && boatX >= 22.0 && boatX <= 41.5) {
+    const jettyX = Math.max(25.0, Math.min(34.0, boatX));
+    return clampAndResolvePlayerPosition(jettyX, 2.0, 0.45, undefined, openDoorIds);
+  }
+  // Otherwise step onto dry sandy shore just west of the shoreline at the boat's z
+  const targetZ = Math.max(-95, Math.min(95, boatZ));
+  const shoreX = coastlineX(targetZ) - 1.25;
+  return clampAndResolvePlayerPosition(shoreX, targetZ, 0.45, undefined, openDoorIds);
+}
+

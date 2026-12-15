@@ -6,6 +6,7 @@ import {
 } from '../game/gameLogic';
 import type { Vec2 } from '../game/nahawandData';
 import type { ProceduralTextureSet } from './proceduralTextures';
+import { buildSculptedHuman } from './humanCharacterBuilder';
 
 export interface TrafficLightRig {
   axis: 'ew' | 'ns';
@@ -643,43 +644,21 @@ export function createCrossingPedestrian(
   pantsHex: number,
   hasTudung: boolean,
 ): CrossingPedestrianRig {
-  const root = new THREE.Group();
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xd49566, roughness: 0.74 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtHex, roughness: 0.72 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsHex, roughness: 0.8 });
-  const hairMat = new THREE.MeshStandardMaterial({
-    color: hasTudung ? 0xf3e8c8 : 0x111827,
-    roughness: 0.78,
+  const parts = buildSculptedHuman({
+    gender: hasTudung ? 'perempuan' : 'lelaki',
+    faceDirection: 'posZ',
+    customColors: {
+      topColor: shirtHex,
+      bottomColor: pantsHex,
+      accentColor: 0xe2e8f0,
+      headwear: hasTudung ? 'tudung' : 'none',
+    },
   });
-
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.22, 0.6, 10), shirtMat);
-  torso.position.y = 0.96;
-  torso.castShadow = true;
-  root.add(torso);
-
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), skinMat);
-  head.position.y = 1.46;
-  const cap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.2, 10, 8, 0, Math.PI * 2, 0, hasTudung ? Math.PI * 0.75 : Math.PI * 0.55),
-    hairMat,
-  );
-  cap.position.y = 1.48;
-  root.add(head, cap);
-
-  const legGeo = new THREE.CylinderGeometry(0.075, 0.065, 0.52, 8);
-  legGeo.translate(0, -0.26, 0);
-  const leftLeg = new THREE.Mesh(legGeo, pantsMat);
-  leftLeg.position.set(-0.1, 0.62, 0);
-  const rightLeg = new THREE.Mesh(legGeo, pantsMat);
-  rightLeg.position.set(0.1, 0.62, 0);
-
-  const armGeo = new THREE.CylinderGeometry(0.055, 0.05, 0.42, 8);
-  armGeo.translate(0, -0.2, 0);
-  const leftArm = new THREE.Mesh(armGeo, shirtMat);
-  leftArm.position.set(-0.27, 1.18, 0);
-  const rightArm = new THREE.Mesh(armGeo, shirtMat);
-  rightArm.position.set(0.27, 1.18, 0);
-
-  root.add(leftLeg, rightLeg, leftArm, rightArm);
-  return { root, leftLeg, rightLeg, leftArm, rightArm };
+  return {
+    root: parts.root,
+    leftLeg: parts.leftLeg,
+    rightLeg: parts.rightLeg,
+    leftArm: parts.leftArm,
+    rightArm: parts.rightArm,
+  };
 }

@@ -26,6 +26,10 @@ export interface ProceduralTextureSet {
   barkAlbedo: THREE.CanvasTexture;
   barkBump: THREE.CanvasTexture;
   plasterBump: THREE.CanvasTexture;
+  furAlbedo: THREE.CanvasTexture;
+  furBump: THREE.CanvasTexture;
+  featherAlbedo: THREE.CanvasTexture;
+  featherBump: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -165,7 +169,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       sbCtx.fillRect(sx + 3, sy + 3, 82, rowH - 5);
     }
   }
-  // Subtle mossy/mineral speckles
   for (let i = 0; i < 1600; i++) {
     const px = pseudoRand(i * 3.1) * 512;
     const py = pseudoRand(i * 7.3) * 512;
@@ -276,7 +279,91 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   plasterBump.repeat.set(3, 3);
   plasterBump.anisotropy = maxAnisotropy;
 
-  // 8. Soft Radial Contact Shadow Disc
+  // 8. Soft Organic Animal Fur (Neutral tintable albedo + directional hair bump)
+  const [furCanvas, fCtx] = createCanvas(256);
+  const [furBumpCanvas, fbCtx] = createCanvas(256);
+  fCtx.fillStyle = '#ececec';
+  fCtx.fillRect(0, 0, 256, 256);
+  fbCtx.fillStyle = '#7c7c7c';
+  fbCtx.fillRect(0, 0, 256, 256);
+
+  for (let i = 0; i < 4200; i++) {
+    const fx = pseudoRand(i * 2.13) * 256;
+    const fy = pseudoRand(i * 5.71) * 256;
+    const len = 5 + pseudoRand(i * 3.17) * 9;
+    const tilt = (pseudoRand(i * 7.41) - 0.5) * 3.2;
+    const shade = 200 + Math.floor(pseudoRand(i * 9.11) * 52);
+    fCtx.strokeStyle = `rgba(${shade}, ${shade}, ${shade}, 0.55)`;
+    fCtx.lineWidth = 1.25;
+    fCtx.beginPath();
+    fCtx.moveTo(fx, fy);
+    fCtx.lineTo(fx + tilt, fy + len);
+    fCtx.stroke();
+
+    const bv = 64 + Math.floor(pseudoRand(i * 4.29) * 145);
+    fbCtx.strokeStyle = `rgb(${bv},${bv},${bv})`;
+    fbCtx.lineWidth = 1.2;
+    fbCtx.beginPath();
+    fbCtx.moveTo(fx, fy);
+    fbCtx.lineTo(fx + tilt, fy + len);
+    fbCtx.stroke();
+  }
+  const furAlbedo = new THREE.CanvasTexture(furCanvas);
+  furAlbedo.colorSpace = THREE.SRGBColorSpace;
+  furAlbedo.wrapS = furAlbedo.wrapT = THREE.RepeatWrapping;
+  furAlbedo.repeat.set(2, 2);
+  furAlbedo.anisotropy = maxAnisotropy;
+
+  const furBump = new THREE.CanvasTexture(furBumpCanvas);
+  furBump.wrapS = furBump.wrapT = THREE.RepeatWrapping;
+  furBump.repeat.set(2, 2);
+  furBump.anisotropy = maxAnisotropy;
+
+  // 9. Layered Bird / Chicken Feather Plume Texture
+  const [featherCanvas, feCtx] = createCanvas(256);
+  const [featherBumpCanvas, febCtx] = createCanvas(256);
+  feCtx.fillStyle = '#f2f2f2';
+  feCtx.fillRect(0, 0, 256, 256);
+  febCtx.fillStyle = '#757575';
+  febCtx.fillRect(0, 0, 256, 256);
+
+  for (let row = 0; row < 16; row++) {
+    const py = row * 16;
+    const xOff = (row % 2) * 12;
+    for (let col = -1; col < 12; col++) {
+      const px = col * 24 + xOff;
+      const v = 212 + Math.floor(pseudoRand(row * 17 + col * 23) * 38);
+      feCtx.fillStyle = `rgb(${v},${v},${v})`;
+      feCtx.beginPath();
+      feCtx.ellipse(px + 12, py + 10, 11, 9, 0, 0, Math.PI * 2);
+      feCtx.fill();
+
+      feCtx.strokeStyle = 'rgba(130, 130, 130, 0.38)';
+      feCtx.lineWidth = 1.1;
+      feCtx.stroke();
+
+      const bv = 135 + Math.floor(pseudoRand(row * 31 + col * 11) * 70);
+      febCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      febCtx.beginPath();
+      febCtx.ellipse(px + 12, py + 10, 10, 8, 0, 0, Math.PI * 2);
+      febCtx.fill();
+      febCtx.strokeStyle = '#3a3a3a';
+      febCtx.lineWidth = 1.3;
+      febCtx.stroke();
+    }
+  }
+  const featherAlbedo = new THREE.CanvasTexture(featherCanvas);
+  featherAlbedo.colorSpace = THREE.SRGBColorSpace;
+  featherAlbedo.wrapS = featherAlbedo.wrapT = THREE.RepeatWrapping;
+  featherAlbedo.repeat.set(2, 2);
+  featherAlbedo.anisotropy = maxAnisotropy;
+
+  const featherBump = new THREE.CanvasTexture(featherBumpCanvas);
+  featherBump.wrapS = featherBump.wrapT = THREE.RepeatWrapping;
+  featherBump.repeat.set(2, 2);
+  featherBump.anisotropy = maxAnisotropy;
+
+  // 10. Soft Radial Contact Shadow Disc
   const [shadowCanvas, cCtx] = createCanvas(128);
   const grad = cCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
   grad.addColorStop(0, 'rgba(10, 18, 12, 0.72)');
@@ -299,6 +386,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     barkAlbedo,
     barkBump,
     plasterBump,
+    furAlbedo,
+    furBump,
+    featherAlbedo,
+    featherBump,
     contactShadow,
     dispose: () => {
       woodAlbedo.dispose();
@@ -313,6 +404,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       barkAlbedo.dispose();
       barkBump.dispose();
       plasterBump.dispose();
+      furAlbedo.dispose();
+      furBump.dispose();
+      featherAlbedo.dispose();
+      featherBump.dispose();
       contactShadow.dispose();
     },
   };

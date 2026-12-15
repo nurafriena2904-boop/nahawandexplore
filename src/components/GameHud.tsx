@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
+  Anchor,
   ArrowUp as JumpArrowIcon,
   BookOpen,
   ChevronDown,
@@ -16,6 +17,7 @@ import {
   Sparkles,
   Sun,
   Sunrise,
+  Trophy,
   Video,
   Volume2,
   VolumeX,
@@ -24,6 +26,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { VirtualJoystick } from './VirtualJoystick';
+import { LeaderboardPanel } from './LeaderboardPanel';
 import {
   COLLECTIBLE_ITEMS,
   MAX_LIVES,
@@ -39,10 +42,12 @@ import {
   coastlineX,
   getActiveMissionSummary,
   getStationUnlockStatus,
+  type LeaderboardEntry,
   type TimeOfDayPhase,
 } from '../game/gameLogic';
 import type {
   CameraMode,
+  NearbyBoatInfo,
   NearbyDoorInfo,
   NearbyVillagerInfo,
   ProjectedBubble,
@@ -65,8 +70,11 @@ interface GameHudProps {
   nearbyStationId: StationId | null;
   nearbyVillager: NearbyVillagerInfo | null;
   nearbyDoor: NearbyDoorInfo | null;
+  nearbyBoat: NearbyBoatInfo | null;
+  activeBoat: NearbyBoatInfo | null;
   insideBuildingName: string | null;
   remotePlayers: RemotePlayerState[];
+  leaderboardEntries: LeaderboardEntry[];
   roomCode: string | null;
   isHost?: boolean;
   overviewMode: boolean;
@@ -82,6 +90,7 @@ interface GameHudProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onToggleDoor: (doorId: string) => void;
+  onToggleBoat: (boatId?: string) => void;
   onPause: () => void;
   onInteractStation: (stationId: StationId) => void;
   onGreetVillager: (npcId: string) => void;
@@ -107,8 +116,11 @@ export function GameHud({
   nearbyStationId,
   nearbyVillager,
   nearbyDoor,
+  nearbyBoat,
+  activeBoat,
   insideBuildingName,
   remotePlayers,
+  leaderboardEntries,
   roomCode,
   isHost = false,
   overviewMode,
@@ -124,6 +136,7 @@ export function GameHud({
   onZoomIn,
   onZoomOut,
   onToggleDoor,
+  onToggleBoat,
   onPause,
   onInteractStation,
   onGreetVillager,
@@ -133,6 +146,9 @@ export function GameHud({
   onQuickTravel,
 }: GameHudProps) {
   const [dockExpanded, setDockExpanded] = useState(true);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(
+    () => typeof window !== 'undefined' && Boolean(roomCode) && window.innerWidth >= 768,
+  );
   const [runPressed, setRunPressed] = useState(false);
   const [jumpPressed, setJumpPressed] = useState(false);
   const runPointerIdRef = useRef<number | null>(null);
@@ -371,14 +387,17 @@ export function GameHud({
       ctx.fillRect(sx - 3.5, sy - 3.5, 7, 7);
     }
 
-    // Remote Multiplayer Players
+    // Remote Multiplayer Players (Gold = Guru Host, Sky = Student)
     for (const rp of remotePlayers) {
       const rx = cx + rp.x * scale;
       const ry = cy + rp.z * scale;
-      ctx.fillStyle = '#38bdf8';
+      ctx.fillStyle = rp.isHost ? '#facc15' : '#38bdf8';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.arc(rx, ry, 3.0, 0, Math.PI * 2);
+      ctx.arc(rx, ry, 3.6, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
     }
 
     // Local Player Arrow
@@ -409,7 +428,7 @@ export function GameHud({
   const remotePlayerTags = bubbles.filter((b) => b.isRemotePlayer);
 
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 sm:p-5">
+    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 sm:p-5 pt-[max(0.6rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]">
       {/* RANDOM VILLAGER INTERACTION SPEECH BUBBLES */}
       {villagerBubbles.map((b) => (
         <div
@@ -443,19 +462,33 @@ export function GameHud({
           style={{ left: `${rp.screenX}%`, top: `${rp.screenY}%` }}
         >
           <div
-            className="rounded-md border border-sky-400/75 px-2 py-0.5 shadow text-[11px] font-bold text-sky-100 whitespace-nowrap"
-            style={{ backgroundColor: 'rgba(12, 34, 48, 0.9)' }}
+            className={`rounded-md border px-2.5 py-0.5 shadow-lg text-xs font-bold whitespace-nowrap flex items-center gap-1.5 ${
+              rp.isHost
+                ? 'border-amber-300 text-amber-100'
+                : 'border-sky-300/85 text-sky-50'
+            }`}
+            style={{
+              backgroundColor: rp.isHost
+                ? 'rgba(42, 26, 8, 0.92)'
+                : 'rgba(11, 29, 44, 0.92)',
+              textShadow: '0 1px 2px rgba(0, 0, 0, 0.85)',
+            }}
           >
-            {rp.speaker}
+            {rp.isHost && (
+              <span className="px-1 py-0.2 rounded bg-amber-400/25 text-[10px] text-amber-300 font-extrabold uppercase tracking-wide">
+                Guru
+              </span>
+            )}
+            <span>{rp.speaker}</span>
           </div>
         </div>
       ))}
 
       {/* TOP BAR CORNERS */}
-      <div className="relative z-10 flex items-start justify-between gap-2 sm:gap-3">
+      <div className="relative z-10 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 sm:gap-x-3 gap-y-1.5">
         {/* Top-Left: Mission, Player Name, Lives + 3m Timer, Tempoh Masa & Waktu */}
         <div
-          className="pointer-events-auto rounded-lg px-3 py-2 sm:px-3.5 sm:py-2.5 border border-amber-400/35 flex-1 min-w-0 max-w-md overflow-hidden"
+          className="col-start-1 row-start-1 sm:row-span-2 pointer-events-auto rounded-lg px-2.5 py-2 sm:px-3.5 sm:py-2.5 border border-amber-400/35 min-w-[160px] max-w-md overflow-hidden"
           style={{ backgroundColor: 'rgba(17, 31, 22, 0.92)' }}
         >
           <div className="flex items-center justify-between gap-2">
@@ -490,11 +523,28 @@ export function GameHud({
             </div>
           )}
 
+          {activeBoat && (
+            <div
+              data-testid="hud-active-boat"
+              className="mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-500/20 border border-sky-300/50 text-[10px] font-semibold text-sky-100"
+            >
+              <Anchor className="w-3 h-3 shrink-0 text-sky-300" aria-hidden="true" />
+              <span className="truncate">
+                Di atas {activeBoat.label} · W/S Maju/Undur · A/D Belok · [E] Turun
+              </span>
+            </div>
+          )}
+
           {/* Player Metrics Row */}
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] sm:text-xs text-amber-100 font-mono-num">
             <span className="font-bold text-amber-200 truncate max-w-[110px]" data-testid="hud-player-name">
-              {playerName || 'Pemain'}
+              {playerName || (isHost ? 'Guru (Hos)' : 'Pemain')}
             </span>
+            {isHost && (
+              <span className="px-1.5 py-0.2 rounded bg-amber-500/25 border border-amber-400/50 text-[9px] font-extrabold uppercase text-amber-200">
+                GURU
+              </span>
+            )}
             <span aria-hidden="true" className="text-amber-400/45">·</span>
 
             {/* Nyawa Hearts */}
@@ -540,7 +590,9 @@ export function GameHud({
               <>
                 <span aria-hidden="true" className="text-amber-400/45">·</span>
                 <span data-testid="hud-room-badge" className="text-sky-300 font-bold">
-                  {isHost ? `Guru (Hos) · Bilik ${roomCode}` : `Bilik ${roomCode} (${remotePlayers.length + 1})`}
+                  {isHost
+                    ? `Guru (Hos) · Bilik ${roomCode} (${leaderboardEntries.length})`
+                    : `Bilik ${roomCode} (${leaderboardEntries.length})`}
                 </span>
               </>
             )}
@@ -548,8 +600,31 @@ export function GameHud({
         </div>
 
         {/* Top-Right: Utility Icon Buttons + Camera/Zoom Row + Minimap */}
-        <div className="flex flex-col items-end gap-1.5 shrink-0">
-          <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5">
+        <div className="col-start-2 row-start-1 flex flex-col items-end gap-1.5 shrink-0">
+          <div className="pointer-events-auto flex flex-wrap justify-end items-center gap-1 sm:gap-1.5">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="toggle-leaderboard-btn"
+              aria-label={leaderboardOpen ? 'Tutup Papan Skor' : 'Buka Papan Skor Langsung'}
+              aria-expanded={leaderboardOpen}
+              title="Papan Skor Langsung"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setLeaderboardOpen((prev) => !prev);
+              }}
+              className={`h-8 sm:h-10 px-2 sm:px-2.5 rounded-lg border flex items-center gap-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                leaderboardOpen
+                  ? 'border-amber-300 bg-amber-500 text-emerald-950'
+                  : 'border-amber-400/45 text-amber-200 hover:text-amber-100'
+              }`}
+              style={leaderboardOpen ? undefined : { backgroundColor: 'rgba(17, 31, 22, 0.92)' }}
+            >
+              <Trophy className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+              <span className="hidden md:inline">Papan Skor</span>
+              <span className="font-mono-num">({leaderboardEntries.length})</span>
+            </button>
+
             <button
               type="button"
               tabIndex={-1}
@@ -569,20 +644,22 @@ export function GameHud({
               <MapIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
             </button>
 
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="Buka Panel Audio Guru"
-              title="Audio Guru"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onOpenTeacherAudio();
-              }}
-              className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg border border-amber-400/35 flex items-center justify-center text-amber-100 hover:text-amber-300 transition-colors cursor-pointer"
-              style={{ backgroundColor: 'rgba(17, 31, 22, 0.9)' }}
-            >
-              <Music2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
-            </button>
+            {(!roomCode || isHost) && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Buka Panel Audio Guru"
+                title="Audio Guru"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenTeacherAudio();
+                }}
+                className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg border border-amber-400/35 flex items-center justify-center text-amber-100 hover:text-amber-300 transition-colors cursor-pointer"
+                style={{ backgroundColor: 'rgba(17, 31, 22, 0.9)' }}
+              >
+                <Music2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -717,6 +794,17 @@ export function GameHud({
             />
           </div>
         </div>
+
+        {/* Live Leaderboard: single instance flowing below top HUD on mobile, below minimap on sm+ */}
+        {leaderboardOpen && (
+          <div className="col-span-2 sm:col-span-1 sm:col-start-2 row-start-2 flex justify-end pointer-events-none">
+            <LeaderboardPanel
+              entries={leaderboardEntries}
+              roomCode={roomCode}
+              onClose={() => setLeaderboardOpen(false)}
+            />
+          </div>
+        )}
       </div>
 
       {/* Overview helper prompt */}
@@ -745,9 +833,9 @@ export function GameHud({
         </div>
       )}
 
-      {/* BOTTOM BAR: Nearby Station / Villager / Door Prompt + Smartboard Touch Controls + 4 Checkpoints Dock */}
+      {/* BOTTOM BAR: Nearby Station / Boat / Villager / Door Prompt + Smartboard Touch Controls + 4 Checkpoints Dock */}
       <div className="relative z-10 flex flex-col gap-2">
-        {(nearbyStation || nearbyVillager || nearbyDoor) && (
+        {(nearbyStation || nearbyVillager || nearbyDoor || nearbyBoat || activeBoat) && (
           <div className="self-center pointer-events-auto flex flex-wrap items-center justify-center gap-2">
             {nearbyStation && nearbyUnlock && (
               nearbyUnlock.unlocked ? (
@@ -769,6 +857,26 @@ export function GameHud({
                   {nearbyUnlock.reason}
                 </div>
               )
+            )}
+
+            {(activeBoat || nearbyBoat) && (
+              <button
+                type="button"
+                data-testid="boat-interact-btn"
+                onClick={() => onToggleBoat(activeBoat ? activeBoat.id : nearbyBoat?.id)}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg font-bold text-xs sm:text-sm shadow-lg transition-colors cursor-pointer whitespace-nowrap border ${
+                  activeBoat
+                    ? 'bg-amber-500 hover:bg-amber-400 text-emerald-950 border-amber-200'
+                    : 'bg-sky-600 hover:bg-sky-500 text-white border-sky-300/80'
+                }`}
+              >
+                <Anchor className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {activeBoat
+                    ? `Turun ${activeBoat.label} [E]`
+                    : `Naik ${nearbyBoat!.label} [E]`}
+                </span>
+              </button>
             )}
 
             {nearbyDoor && (
@@ -889,6 +997,7 @@ export function GameHud({
                   <button
                     type="button"
                     tabIndex={-1}
+                    data-testid="desktop-sasaran-btn"
                     onClick={(e) => {
                       e.currentTarget.blur();
                       onQuickTravel(mission.targetX, mission.targetZ + 1.2);
@@ -919,6 +1028,7 @@ export function GameHud({
               </button>
               <button
                 type="button"
+                data-testid="mobile-sasaran-btn"
                 onClick={() => onQuickTravel(mission.targetX, mission.targetZ + 1.2)}
                 className="px-2.5 py-1 rounded-lg border border-amber-400/45 text-amber-200 font-semibold text-[11px] active:bg-amber-500 active:text-emerald-950"
                 style={{ backgroundColor: 'rgba(17, 31, 22, 0.85)' }}

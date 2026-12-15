@@ -9,9 +9,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import {
-  type TeacherAudioSlotId,
-} from '../game/nahawandData';
+import { getOutfitOption, type OutfitId, type TeacherAudioSlotId } from '../game/nahawandData';
 import type { RoomAudioMeta } from '../audio/teacherAudioStore';
 import { TeacherAudioSection } from './TeacherAudioSection';
 import { nahawandAudio } from '../audio/nahawandAudio';
@@ -20,10 +18,13 @@ export interface HostRosterPlayer {
   id: string;
   name: string;
   gender: 'lelaki' | 'perempuan';
+  outfit?: OutfitId | string;
+  isHost?: boolean;
   ready: boolean;
   score: number;
   cpDone: number;
   lives: number;
+  boatId?: string | null;
 }
 
 interface HostLobbyModalProps {
@@ -31,6 +32,7 @@ interface HostLobbyModalProps {
   hostSecret: string | null;
   roomStatus: 'lobby' | 'playing';
   isLocalRoom?: boolean;
+  myPlayerId?: string;
   players: HostRosterPlayer[];
   roomAudioMeta: Record<string, RoomAudioMeta>;
   busyCreating: boolean;
@@ -60,6 +62,7 @@ export function HostLobbyModal({
   hostSecret,
   roomStatus,
   isLocalRoom = false,
+  myPlayerId,
   players,
   roomAudioMeta,
   busyCreating,
@@ -115,7 +118,7 @@ export function HostLobbyModal({
       aria-labelledby="host-lobby-title"
     >
       <div
-        className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-xl border border-amber-400/45 shadow-2xl overflow-hidden"
+        className="w-full max-w-4xl max-h-[90dvh] flex flex-col rounded-xl border border-amber-400/45 shadow-2xl overflow-hidden"
         style={{ backgroundColor: '#16281d' }}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-amber-400/25">
@@ -203,7 +206,7 @@ export function HostLobbyModal({
                           data-testid="host-local-badge"
                           className="px-2 py-0.5 rounded bg-emerald-800/80 border border-emerald-500/40 text-[10px] font-semibold text-emerald-200"
                         >
-                          Mod Lokal · QR Aktif
+                          Awan · QR Aktif
                         </span>
                       )}
                     </div>
@@ -242,7 +245,7 @@ export function HostLobbyModal({
                     <div className="flex items-center justify-between gap-2 mb-2.5">
                       <div className="flex items-center gap-1.5 text-sm font-bold text-amber-200">
                         <Users className="w-4 h-4" aria-hidden="true" />
-                        <span>Murid Dalam Bilik ({players.length})</span>
+                        <span>Guru &amp; Murid ({players.length})</span>
                       </div>
                       <span
                         className={`px-2 py-0.5 rounded text-[11px] font-bold ${
@@ -257,17 +260,34 @@ export function HostLobbyModal({
 
                     {players.length === 0 ? (
                       <p className="text-xs text-emerald-100/70 py-4 text-center border border-dashed border-emerald-800 rounded-lg">
-                        Belum ada murid menyertai. Paparkan QR atau kongsi kod bilik di sebelah.
+                        Belum ada peserta. Paparkan QR atau kongsi kod bilik di sebelah.
                       </p>
                     ) : (
                       <div className="max-h-36 overflow-y-auto kampung-scroll space-y-1.5">
-                        {players.map((p) => (
+                        {[...players]
+                          .sort((a, b) => b.score - a.score || (b.isHost ? 1 : 0) - (a.isHost ? 1 : 0))
+                          .map((p) => (
                           <div
                             key={p.id}
                             className="flex items-center justify-between rounded-md bg-emerald-900/55 border border-emerald-800 px-3 py-1.5 text-xs"
                           >
                             <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="w-2.5 h-2.5 rounded-sm shrink-0 border border-white/30"
+                                style={{ backgroundColor: getOutfitOption(p.outfit).topHex }}
+                                aria-hidden="true"
+                              />
                               <span className="font-bold text-amber-100 truncate">{p.name}</span>
+                              {p.isHost && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-[10px] font-bold text-amber-200">
+                                  GURU
+                                </span>
+                              )}
+                              {myPlayerId && p.id === myPlayerId && (
+                                <span className="px-1 py-0.5 rounded bg-emerald-700/70 text-[10px] font-semibold text-emerald-100">
+                                  Anda
+                                </span>
+                              )}
                               <span className="text-emerald-200/70">
                                 ({p.gender === 'perempuan' ? 'P' : 'L'})
                               </span>
